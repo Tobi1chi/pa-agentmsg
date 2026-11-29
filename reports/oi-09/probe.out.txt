@@ -1,0 +1,543 @@
+  boot 1591ms
+## 1 idle followup: send->pre-step ms
+{
+ "n": 20,
+ "p50": 3,
+ "p95": 20,
+ "max": 20
+}
+## 1 idle steer: send->pre-step ms
+{
+ "n": 20,
+ "p50": 3,
+ "p95": 8,
+ "max": 8
+}
+## 2 idle inject
+{
+ "statusAfter": "idle",
+ "wokeWithin1500ms": false,
+ "pendingNextStep": 1,
+ "thenFollowup": {
+  "statusAfter": "running",
+  "toPreStepMs": 4,
+  "turn": 41,
+  "step": 1,
+  "batch": [
+   "idle-inject",
+   "wake-after-inject"
+  ]
+ }
+}
+## 3 running tool(1200ms, sent at 400ms) steer
+{
+ "statusAfter": "running",
+ "toPreStepMs": 814,
+ "turn": 42,
+ "step": 2,
+ "batch": [
+  "during-tool-steer"
+ ]
+}
+## 3 running tool(1200ms, sent at 400ms) followup
+{
+ "statusAfter": "running",
+ "toPreStepMs": 822,
+ "turn": 44,
+ "step": 1,
+ "batch": [
+  "during-tool-followup"
+ ]
+}
+## 3 running tool(1200ms, sent at 400ms) inject
+{
+ "statusAfter": "running",
+ "toPreStepMs": 820,
+ "turn": 45,
+ "step": 2,
+ "batch": [
+  "during-tool-inject",
+  "You are repeating the exact same tool call with identical arguments. Carefully analyze the previous result before calling again: if the task is not complete, try a different approach or different arguments instead of repeating the call."
+ ]
+}
+## 4 running model stream(1200ms, sent at 400ms) steer
+{
+ "statusAfter": "running",
+ "toPreStepMs": 810,
+ "turn": 46,
+ "step": 2,
+ "batch": [
+  "during-llm-steer"
+ ],
+ "pending": [
+  0,
+  0
+ ],
+ "turns": 1
+}
+## 4 running model stream(1200ms, sent at 400ms) followup
+{
+ "statusAfter": "running",
+ "toPreStepMs": 812,
+ "turn": 48,
+ "step": 1,
+ "batch": [
+  "during-llm-followup"
+ ],
+ "pending": [
+  0,
+  0
+ ],
+ "turns": 2
+}
+## 4 running model stream(1200ms, sent at 400ms) inject
+{
+ "statusAfter": "running",
+ "toPreStepMs": 811,
+ "turn": 49,
+ "step": 2,
+ "batch": [
+  "during-llm-inject"
+ ],
+ "pending": [
+  0,
+  0
+ ],
+ "turns": 1
+}
+## 5 4 queued followups
+[
+ [
+  50,
+  1,
+  [
+   "q0 [[slow:300]]"
+  ]
+ ],
+ [
+  51,
+  1,
+  [
+   "q1"
+  ]
+ ],
+ [
+  52,
+  1,
+  [
+   "q2"
+  ]
+ ],
+ [
+  53,
+  1,
+  [
+   "q3"
+  ]
+ ]
+]
+## 6 cancel keepInbox=false
+{
+ "pendingRightAfter": {
+  "nextTurn": [],
+  "nextStep": []
+ },
+ "discarded": [
+  "c-steer",
+  "c-inject",
+  "c-followup"
+ ],
+ "ranAfter": [],
+ "pendingLater": [
+  [],
+  []
+ ]
+}
+## 6 cancel keepInbox=true
+{
+ "pendingRightAfter": {
+  "nextTurn": [
+   {
+    "t": "c-followup",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-4wmiyrv65dx"
+    }
+   }
+  ],
+  "nextStep": [
+   {
+    "t": "c-steer",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-e9a46z5hp"
+    }
+   },
+   {
+    "t": "c-inject",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-nrcu7hbs169"
+    }
+   }
+  ]
+ },
+ "discarded": [],
+ "ranAfter": [],
+ "pendingLater": [
+  [
+   {
+    "t": "c-followup",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-4wmiyrv65dx"
+    }
+   }
+  ],
+  [
+   {
+    "t": "c-steer",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-e9a46z5hp"
+    }
+   },
+   {
+    "t": "c-inject",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-nrcu7hbs169"
+    }
+   }
+  ]
+ ]
+}
+## 7 dispose running agent then resume
+{
+ "pendingBefore": {
+  "nextTurn": [
+   {
+    "t": "d-followup",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-dsmnsrnmjgm"
+    }
+   }
+  ],
+  "nextStep": [
+   {
+    "t": "d-steer",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-5psb22ts676"
+    }
+   },
+   {
+    "t": "d-inject",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-0lk6ncec64"
+    }
+   }
+  ]
+ },
+ "discarded": [
+  "d-steer",
+  "d-inject",
+  "d-followup"
+ ],
+ "pendingAfterResume": {
+  "nextTurn": [],
+  "nextStep": []
+ },
+ "turnEnd": [
+  {
+   "kind": "aborted",
+   "reason": {
+    "kind": "disposed"
+   }
+  }
+ ]
+}
+## 7b dispose idle agent with pending inject, resume
+{
+ "nextTurn": [],
+ "nextStep": []
+}
+  dsh exit code=0 sig=null
+  boot 1593ms
+## 8 SIGTERM mid-turn, restart
+{
+ "stopMs": 62,
+ "discarded": [
+  "t-steer",
+  "t-inject",
+  "t-followup"
+ ],
+ "pendingAfter": {
+  "nextTurn": [],
+  "nextStep": []
+ },
+ "autoRan": 0
+}
+  dsh exit code=null sig=SIGKILL
+  boot 1604ms
+## 9 SIGKILL 0ms after send, restart
+{
+ "pendingAfter": {
+  "nextTurn": [],
+  "nextStep": []
+ },
+ "autoRanWithin1s": 0,
+ "lastMsgs": [
+  [
+   "tool",
+   "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+  ],
+  [
+   "user",
+   "k0 [[tool:3000]]"
+  ],
+  [
+   "assistant",
+   ""
+  ],
+  [
+   "tool",
+   "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+  ]
+ ]
+}
+## 9b then one new followup drains
+{
+ "x": {
+  "statusAfter": "running",
+  "toPreStepMs": 18,
+  "turn": 5,
+  "step": 1,
+  "batch": [
+   "after-kill-0"
+  ]
+ },
+ "batches": [
+  [
+   "after-kill-0"
+  ]
+ ]
+}
+  dsh exit code=null sig=SIGKILL
+  boot 1599ms
+## 9 SIGKILL 500ms after send, restart
+{
+ "pendingAfter": {
+  "nextTurn": [
+   {
+    "t": "k500-followup",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-j56cb5nlrw"
+    }
+   }
+  ],
+  "nextStep": [
+   {
+    "t": "k500-steer",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-dpr618lkvhq"
+    }
+   },
+   {
+    "t": "k500-inject",
+    "src": {
+     "kind": "pa-agentmsg",
+     "deliveryId": "d-g2dn8bt2w4"
+    }
+   }
+  ]
+ },
+ "autoRanWithin1s": 0,
+ "lastMsgs": [
+  [
+   "assistant",
+   "ok: al state or ask the user. Do not retry blindly.\nafter-kill-0"
+  ],
+  [
+   "user",
+   "k500 [[tool:3000]]"
+  ],
+  [
+   "assistant",
+   ""
+  ],
+  [
+   "tool",
+   "The tool call was interrupted after it was recorded, but no result was durably recorded. Its outcome is unknown. Decide whether to retry from the tool semantics: retry only if the operation is read-only or idempotent; if it may have side effects, first verify external state or ask the user. Do not retry blindly."
+  ]
+ ]
+}
+## 9b then one new followup drains
+{
+ "x": {
+  "statusAfter": "running",
+  "toPreStepMs": 112,
+  "turn": 8,
+  "step": 1,
+  "batch": [
+   "after-kill-500"
+  ]
+ },
+ "batches": [
+  [
+   "k500-steer",
+   "k500-inject",
+   "k500-followup"
+  ],
+  [
+   "after-kill-500"
+  ]
+ ]
+}
+  dsh exit code=null sig=SIGKILL
+  boot 1593ms
+## 9c SIGKILL while model answering an admitted message
+{
+ "pending": {
+  "nextTurn": [],
+  "nextStep": []
+ },
+ "autoRan": 0,
+ "lastMsgs": [
+  [
+   "user",
+   "after-kill-500"
+  ],
+  [
+   "assistant",
+   "ok: after-kill-500"
+  ],
+  [
+   "user",
+   "admit [[slow:3000]]"
+  ]
+ ]
+}
+## 10 custom compaction = new context, same session
+{
+ "result": {
+  "ms": 5,
+  "r": {
+   "shadowed": 144,
+   "tokens": 3024
+  }
+ },
+ "llmCallsDuring": 0,
+ "surfaceBefore": 146,
+ "surfaceAfter": 3,
+ "msgsAfter": [
+  [
+   "system",
+   "You are an AI agent powered by DeepSeek Harness.\n\nCheck the [exit code: N] marker on every bash result; investigate failures before moving on.\n\nTrack every background job id you start. You are notified in-session when a job finishes — do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job's work. Before giving a final answer, collect every still-rele"
+  ],
+  [
+   "user",
+   "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-summary>【没结束的现状卡】T-42 和老王改约 v3 等用户\n【今天要注意】周四 15:00\n【最近几轮】用户：发吧</compacted-summary>"
+  ],
+  [
+   "assistant",
+   "ok: 闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容闲聊内容"
+  ]
+ ],
+ "nextRequest": {
+  "roles": [
+   "system",
+   "user",
+   "assistant",
+   "user",
+   "user"
+  ],
+  "bytes": 3068,
+  "hasOld": false,
+  "hasCard": true
+ },
+ "prevBytes": 14412,
+ "f": {
+  "statusAfter": "running",
+  "toPreStepMs": 3,
+  "turn": 64,
+  "step": 1,
+  "batch": [
+   "换上下文后第一句"
+  ]
+ }
+}
+## 10b summary bigger than history
+{
+ "err": "manual compaction could not produce a smaller summary",
+ "code": "summary",
+ "cause": "summary is not smaller than the shadowed content (1102 estimated framed tokens >= 341)"
+}
+## 10c newctx while running
+{
+ "err": "manual compaction requires an idle agent with no waking queued work",
+ "code": "busy",
+ "cause": "agent \"a\" already has active work"
+}
+## 10d llm /compact keeps open card
+{
+ "r": {
+  "shadowed": 16
+ },
+ "text": [
+  [
+   "system",
+   "d in-session when a job finishes — do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job's work. Before giving a final answer, collect every still-rele"
+  ],
+  [
+   "user",
+   "it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.\n\n<compacted-summary>ok: into a single consolidated summary under the same structure.OPEN-CARD T-42 "
+  ],
+  [
+   "assistant",
+   "ok: 聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天"
+  ]
+ ]
+}
+  dsh exit code=0 sig=null
+  boot 1596ms
+## 10e context survives restart
+{
+ "surface": 3,
+ "first": [
+  [
+   "system",
+   "You are an AI agent powered by DeepSeek Harness.\n\nCheck the [exit code: N] marker on every bash result; investigate fail"
+  ],
+  [
+   "user",
+   "This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat t"
+  ],
+  [
+   "assistant",
+   "ok: 聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天聊天"
+  ]
+ ]
+}
+## 11 CLI->process: sqlite data_version poll 250ms / fs.watch spool
+{
+ "sqliteMs": {
+  "n": 15,
+  "p50": 234,
+  "p95": 234,
+  "max": 234
+ },
+ "pollCostUs": 2.5334734000003665,
+ "spoolMs": {
+  "n": 15,
+  "p50": 0,
+  "p95": 0,
+  "max": 0
+ }
+}
+  dsh exit code=null sig=SIGKILL
+ 

@@ -1,0 +1,143 @@
+export interface AgentCard { id: string; name: string; main?: boolean; can?: string[]; subscribes?: string[]; model?: string }
+export type WakeMode = "followup" | "steer";
+export interface Transport {
+  /** "offline": no live agent; core keeps everything pending and calls wake() again when recover() is called. */
+  status(agent: string): "idle" | "running" | "offline";
+  /** Ask the host to start/step the agent. Carries NO content. May throw; core retries on next tick. */
+  wake(agent: string, mode: WakeMode): void;
+  /** Deliver the owner's own words verbatim to the agent's session as a steer. `id` is the message id. May throw. */
+  sendUser(agent: string, d: { id: string; text: string; userMessage: UserMessage }): void | Promise<void>;
+}
+export interface Limits {
+  mergeWindowMs: number;        // 300   non-urgent wake waits this long so a burst becomes one wake
+  maxHops: number;              // 8
+  requestTimeoutMs: number;     // 30 min, when a request has no deadline
+  topicMaxMessages: number;     // 60
+  topicMaxAgeMs: number;        // 7 days, when the card has no deadline
+  noProgressMessages: number;   // 10  agent messages in a topic since last card change -> escalate
+  maxAttempts: number;          // 4   failed turns before a message is dead-lettered and escalated
+  retryBackoffMs: number[];     // [5_000, 30_000, 120_000]
+  userRetryMs: number[];        // [5_000, 30_000, 120_000, 600_000] last repeats
+  sendDedupMs: number;          // 10 min
+  cancelQuietMs: number;        // 30_000
+  keepDoneMs: number;           // 30 days, purge done rows older than this (never open topics/requests/undelivered)
+}
+export interface CoreOptions {
+  dbPath: string;               // ":memory:" allowed
+  agents: AgentCard[];          // exactly one main
+  transport: Transport;
+  limits?: Partial<Limits>;
+  now?: () => number;
+  timeZone?: string;              // display timezone, default Asia/Shanghai
+  quietKinds?: string[];          // event-kind globs, default ["voice.ended"]
+  /** External text filter (pa-policy). Awaited before an event/message with trust "external" is stored. Failure -> store original. */
+  filterExternal?: (text: string, meta: { source: string; kind: string }) => Promise<string>;
+  onLog?: (level: "info" | "warn" | "error", msg: string) => void;
+}
+
+export interface Core {
+  // ---- service (docs/parallel-build.md §5) ----
+  publish(e: ExternalEvent): Promise<Ack>;
+  userMessage(m: UserMessage): Promise<Ack>;
+  userAction(a: InboundAction): Promise<Ack>;
+  setUserRecipient(r: UserRecipient): () => void;     // several allowed
+
+  // ---- agent operations (tools call these). Throw AgentmsgError{code,message} on refusal ----
+  send(from: string, a: SendArgs): SendResult;
+  openTopic(from: string, a: OpenTopicArgs): OpenTopicResult;
+  readTopic(from: string, a: ReadTopicArgs): TopicView | TopicList;
+  updateCard(from: string, a: UpdateCardArgs): Card;
+  watch(from: string, a: WatchArgs): WatchResult;
+
+  // ---- host (DSH adapter) side: pull delivery ----
+  /** Called at each pre-step. token=true when one of our wake tokens was claimed in this step. userIds = ids of our user messages claimed in this step. */
+  take(agent: string, p: { turn: number; step: number; token: boolean; userIds?: string[]; attachmentPartIds?: string[] }): Batch | null;
+  /** Turn finished. Everything taken in that turn is settled by outcome. */
+  settle(agent: string, p: { turn: number; outcome: "completed" | "error" | "cancelled" | "lost"; lastSuccessfulToolStep?: number }): void;
+  /** Our user message was discarded from the host inbox before being taken. */
+  userDiscarded(agent: string, id: string, cause: "cancelled" | "lost"): void;
+  /** Agent (re)attached. Everything taken-but-unsettled or queued-to-host becomes pending again, flagged redelivered. `seenIds`: user message ids already visible in the session history. Then pumps. */
+  recover(agent: string, p?: { seenIds?: string[] }): void;
+  /** Host reports idle (after settle); pumps anything waiting. */
+  idle(agent: string): void;
+  /** Text the agent said in a turn that took a user message. Delivered to the owner unless a recipient relays that channel. */
+  agentSaid(agent: string, p: { turn: number; text: string }): void;
+  /** Agent context was replaced (nightly or compaction): next time a topic shows up its full card is included again. */
+  contextReset(agent: string): void;
+  /** Open cards relevant to the agent (owner or participant, not closed), rendered for a fresh context / compaction. "" when none. */
+  openCardsText(agent: string): string;
+
+  // ---- clock ----
+  tick(): Promise<void>;        // due merges, request timeouts, watch timers, retries, limits, user deliveries. Idempotent.
+  nextDueAt(): number | null;
+  start(): void;                // optional internal timer (unref'd): runs tick when due, at least every 1s
+  close(): Promise<void>;       // waits for in-flight deliveries up to 2s
+  // ---- introspection (status CLI, tests) ----
+  stats(): { pending: Record<string, number>; openTopics: number; openRequests: number; undeliveredToUser: number; deadLetters: number };
+  message(id: string): Message | null;
+  request(id: string): { id: string; state: RequestState; from: string; to: string; deadline: number; answer?: string } | null;
+  card(topic: string): Card | null;
+}
+export type Ack = { accepted: boolean; duplicate: boolean };
+export type RequestState = "open" | "accepted" | "rejected" | "done" | "failed" | "timeout" | "cancelled";
+
+export type MessageType = "request" | "reply" | "inform" | "propose" | "done";
+export interface SendArgs {
+  topic: string; to?: string; type: MessageType; body: string;
+  refs?: string[]; reply_to?: string;
+  status?: "accepted" | "rejected" | "done" | "failed";  // only with reply; default "done". type "done" == reply+done when reply_to given
+  deadline?: string;      // ISO 8601 with offset, or "+30m" / "+2h" / "+1d"
+  urgent?: boolean; options?: string[];  // options: only to:"user" -> buttons (max 5)
+}
+export interface SendResult { id: string; topic: string; duplicate: boolean; note?: string }
+export interface OpenTopicArgs { goal: string; with?: string[]; owner?: string; key?: string; known?: string; next?: string; waiting?: string; deadline?: string; force?: boolean }
+export interface OpenTopicResult { topic: string; existing: boolean; card: Card }
+export interface ReadTopicArgs { topic?: string; after?: string; limit?: number }   // no topic -> list open topics of this agent
+export interface Card { id: string; goal: string; status: string; owner: string; known: string; next: string; waiting: string; deadline: string | null; version: number; closed: boolean; participants: string[]; updatedAt: string }
+export interface UpdateCardArgs { topic: string; version: number; goal?: string; status?: string; owner?: string; known?: string; next?: string; waiting?: string; deadline?: string | null; close?: boolean }
+export interface WatchArgs { event?: string; topic?: string; at?: string; note?: string; cancel?: string }  // none -> list mine
+export interface Batch {
+  text: string; messageIds: string[]; topics: string[];
+  redelivered: boolean;
+  /** highest hops among items; used as cause for messages the agent sends this turn */
+  hops: number;
+}
+export interface Message { id: string; topic: string | null; from: string; to: string | null; type: MessageType | "event" | "system" | "user"; body: string; refs: string[]; replyTo: string | null; deadline: number | null; causedBy: string | null; hops: number; urgent: boolean; createdAt: number }
+
+export interface TopicView { card: Card; messages: Message[] }
+export interface TopicList { topics: Card[] }
+export interface Watch extends Omit<WatchArgs, "cancel"> { id: string }
+export interface WatchResult { id?: string; cancelled?: boolean; watches?: Watch[] }
+
+export interface ExternalEvent {
+  id: string;
+  source: string;
+  kind: string;
+  occurredAt: string;
+  asked: boolean;
+  summary: string;
+  refs: string[];
+  trust: "system" | "external";
+  topic?: string;
+  data?: Record<string, unknown>;
+}
+export interface Attachment { kind: "image" | "voice" | "file"; path: string; mime: string; name?: string; transcript?: string }
+export interface Button { id: string; label: string; style?: "primary" | "danger" | "default" }
+export interface UserMessage {
+  id: string; channel: string; conversation: string; at: string;
+  text: string; attachments: Attachment[]; replyToKey?: string; topic?: string; cancels?: string;
+}
+export interface UserDelivery {
+  key: string; text: string; buttons?: Button[]; topic?: string;
+  urgent: boolean; preferChannel?: string; attachments?: Attachment[]; inReplyTo?: string;
+}
+export interface UserRecipient {
+  id?: string;
+  priority?: number;
+  relayChannels?: string[] | "all";
+  deliver(d: UserDelivery): Promise<{ delivered: boolean; channel?: string; reason?: string }>;
+}
+export interface InboundAction {
+  id: string; channel: string; account: string; conversation: string;
+  senderId: string; at: string; messageId: string; buttonId: string; key?: string;
+}

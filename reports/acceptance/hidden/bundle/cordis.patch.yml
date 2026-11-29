@@ -1,0 +1,5 @@
+- insert:
+    - id: vert
+      name: './plugin.ts'
+- id: hmr
+  disabled: true

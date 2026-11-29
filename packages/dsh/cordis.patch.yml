@@ -1,0 +1,7 @@
+- id: compaction-basic
+  disabled: true
+- insert:
+    - id: pa-compaction
+      name: './src/compaction.ts'
+    - id: pa-agentmsg
+      name: './src/plugin.ts'

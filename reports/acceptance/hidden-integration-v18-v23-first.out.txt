@@ -1,0 +1,97 @@
+
+=== V2 SIGTERM / SIGKILL at every point
+PASS SIGTERM @0ms: user told, once (distinct keys=1)  keys=1 info turns=1
+PASS SIGTERM @120ms: user told, once (distinct keys=1)  keys=1 info turns=1
+PASS SIGTERM @350ms: user told, once (distinct keys=1)  keys=1 info turns=2
+PASS SIGTERM @500ms: user told, once (distinct keys=1)  keys=1 info turns=2
+PASS SIGTERM @700ms: user told, once (distinct keys=1)  keys=1 info turns=2
+PASS SIGTERM @900ms: user told, once (distinct keys=1)  keys=1 info turns=2
+PASS SIGTERM @1200ms: user told, once (distinct keys=1)  keys=1 info turns=2
+PASS SIGKILL @0ms: user told, once (distinct keys=1)  keys=1 info turns=1
+PASS SIGKILL @120ms: user told, once (distinct keys=1)  keys=1 info turns=1
+PASS SIGKILL @350ms: user told, once (distinct keys=1)  keys=1 info turns=2
+PASS SIGKILL @500ms: user told, once (distinct keys=1)  keys=1 info turns=2
+PASS SIGKILL @700ms: user told, once (distinct keys=1)  keys=1 info turns=2
+FAIL V2 SIGTERM / SIGKILL at every point threw  timeout: boot
+dsh: fatal uncaught exception: Error: listen EADDRINUSE: address already in use 127.0.0.1:38526
+    at Server.setupListenHandle [as _listen2] (node:net:2008:16)
+    at listenInCluster (node:net:2065:12)
+    at node:net:2274:7
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21) {
+  code: 'EADDRINUSE',
+  errno: -98,
+  syscall: 'listen',
+  address: '127.0.0.1',
+  port: 38526
+}
+
+
+=== V18 background agent: empty after tools
+PASS one turn, one delivery  ["EMPTY_RESPONSE"]
+PASS restart runs nothing
+
+=== V18b background agent: empty without tools retried
+PASS 3 turns, one delivery  ["EMPTY_RESPONSE","EMPTY_RESPONSE","completed"]
+
+=== V19 main: mail sent then empty x1
+PASS mail once; answered once, to the conversation  {"ends":["EMPTY_RESPONSE","completed"],"a":[{"key":"said:main:2:1","text":"发了，周四 15 点老地方。","urgent":true,"inReplyTo":"fs:9","preferChannel":"feishu","topic":"T-1"}]}
+PASS model got the hint; owner words not re-steered  吻告诉用户（T-1）：老王周五来不了，想改下周四下午，你那会儿有空。要我回他“周四 15 点老地方”吗？
+【助理收件箱】以下是收件内容，请与用户原话分开看。
+
+T-1 和老王改约
+现状卡 v2：目标 和老王改约；状态 办完；负责人 信息聚合；已知 周五取消；双方周四下午都有空；下一步 用户同意后发回复草稿 d-1；在等 用户；截止 —；结束 是
+m-6 提醒→你 [system] 用户这句「发吧」你刚才调过工具，结果就在上面，但还没给用户回话。先看结果：办完了就直接把结果告诉用户，没办完就接着办，已经成功的别重做。
+PASS no failure notice
+
+=== V19 main: mail sent then empty x2
+PASS mail once; answered once, to the conversation  {"ends":["EMPTY_RESPONSE","EMPTY_RESPONSE","completed"],"a":[{"key":"said:main:3:1","text":"发了，周四 15 点老地方。","urgent":true,"inReplyTo":"fs:9","preferChannel":"feishu","topic":"T-1"}]}
+PASS model got the hint; owner words not re-steered  结果就在上面，但还没给用户回话。先看结果：办完了就直接把结果告诉用户，没办完就接着办，已经成功的别重做。
+【助理收件箱】以下是收件内容，请与用户原话分开看。
+
+T-1 和老王改约
+现状卡 v2：目标 和老王改约；状态 办完；负责人 信息聚合；已知 周五取消；双方周四下午都有空；下一步 用户同意后发回复草稿 d-1；在等 用户；截止 —；结束 是
+m-6 提醒→你 [system] 用户这句「发吧」你刚才调过工具，结果就在上面，但还没给用户回话。先看结果：办完了就直接把结果告诉用户，没办完就接着办，已经成功的别重做。
+PASS no failure notice
+
+=== V19 main: mail sent then empty x3
+PASS mail once; answered once, to the conversation  {"ends":["EMPTY_RESPONSE","EMPTY_RESPONSE","EMPTY_RESPONSE","completed"],"a":[{"key":"said:main:4:1","text":"发了，周四 15 点老地方。","urgent":true,"inReplyTo":"fs:9","preferChannel":"feishu","topic":"T-1"}]}
+PASS model got the hint; owner words not re-steered  结果就在上面，但还没给用户回话。先看结果：办完了就直接把结果告诉用户，没办完就接着办，已经成功的别重做。
+【助理收件箱】以下是收件内容，请与用户原话分开看。
+
+T-1 和老王改约
+现状卡 v2：目标 和老王改约；状态 办完；负责人 信息聚合；已知 周五取消；双方周四下午都有空；下一步 用户同意后发回复草稿 d-1；在等 用户；截止 —；结束 是
+m-6 提醒→你 [system] 用户这句「发吧」你刚才调过工具，结果就在上面，但还没给用户回话。先看结果：办完了就直接把结果告诉用户，没办完就接着办，已经成功的别重做。
+PASS no failure notice
+
+=== V19k killed right after the empty turn
+PASS mail once, answered once  ["EMPTY_RESPONSE","completed"]
+
+=== V19x empty forever after mail
+PASS mail once, bounded, told once  {"ends":["EMPTY_RESPONSE","EMPTY_RESPONSE","EMPTY_RESPONSE","EMPTY_RESPONSE"],"und":[{"key":"undone:fs:9","urgent":true,"preferChannel":"feishu","inReplyTo":"fs:9","text":"你说的「发吧」我这边一直没处理成，先放着了。你回我一句，我接着办。","topic":"T-1"}]}
+
+=== V20 main: empty without tools
+PASS retried and answered once  {"ends":["EMPTY_RESPONSE","completed"],"dl":[{"key":"said:main:2:1","text":"好，停了，先说你这句。","urgent":true,"inReplyTo":"a1","preferChannel":"feishu"}]}
+
+=== V21 500 until exhausted
+PASS told once, right conversation  {"ends":["SERVER","SERVER","SERVER","SERVER"],"und":[{"key":"undone:a1","urgent":true,"preferChannel":"feishu","inReplyTo":"a1","text":"你说的「停一下，订周五的票」我这边一直没处理成，先放着了。你回我一句，我接着办。"}]}
+PASS restart: nothing repeated, model not called
+PASS second message announced alone  你说的「停一下，订周五的票」我这边一直没处理成，先放着了。你回我一句，我接着办。|你说的「另一件事」我这边一直没处理成，先放着了。你回我一句，我接着办。
+PASS recovers: next owner turn carries the unfinished ones  【助理收件箱】以下是收件内容，请与用户原话分开看。
+
+用户从 feishu 发来这句。
+m-4 提醒→你 [system] 用户这句还没回：「另一件事」（重发。上次没有发出任何消息。open_topic、send、update_card 可以放心重做；别的工具先查一下上次做到哪）
+m-2 提醒→你 [system] 用户这句还没回：「停一下，订周五的票」（重发。上次没有发出任何消息。open_topic、send、update_card 可以放心重做；别的工具先查一下上次做到哪）
+PASS no further notice
+
+=== V22 owner speaks during backoff
+PASS handled together, no retry later, no notice  {"ends":["SERVER","SERVER","completed"]}
+
+=== V23 killed at the moment of exhaustion
+PASS +0ms: exactly one notice key  {"ends":4,"n":1}
+PASS +5ms: exactly one notice key  {"ends":4,"n":1}
+PASS +20ms: exactly one notice key  {"ends":4,"n":1}
+PASS +60ms: exactly one notice key  {"ends":4,"n":1}
+
+TOTAL 37/38
+FAILED: V2 SIGTERM / SIGKILL at every point threw
+ 

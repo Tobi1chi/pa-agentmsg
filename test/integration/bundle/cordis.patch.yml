@@ -1,0 +1,5 @@
+- id: hmr
+  disabled: true
+- insert:
+    - id: pa-agentmsg-smoke
+      name: './plugin.mjs'

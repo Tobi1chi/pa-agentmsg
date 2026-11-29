@@ -1,0 +1,1 @@
+{ "name": "vert-bundle", "version": "0.0.1", "private": true, "type": "module", "main": "plugin.ts", "exports": { ".": "./plugin.ts" }, "engines": { "dsh": ">=0.2.2-rc.5 <0.3.0" }, "dsh": { "bundle": { "patch": "./cordis.patch.yml" } } }

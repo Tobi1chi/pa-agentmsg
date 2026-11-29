@@ -1,0 +1,6 @@
+{
+  "name": "pa-agentmsg-smoke",
+  "version": "0.0.1",
+  "type": "module",
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

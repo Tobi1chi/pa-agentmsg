@@ -1,0 +1,13 @@
+▶ real DSH request/reply, shutdown recovery, compaction and owner images
+  ✔ real plugin looks up paImGateway and ignores the legacy service (161.422802ms)
+✔ real DSH request/reply, shutdown recovery, compaction and owner images (13752.064998ms)
+ℹ DSH log: /data/pa-work/pa-agentmsg/repo/.smoke-iNuGTP/dsh.log
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13754.980807
+ 
