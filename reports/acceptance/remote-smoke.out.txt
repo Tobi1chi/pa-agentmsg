@@ -1,13 +1,14 @@
 ▶ real DSH request/reply, shutdown recovery, compaction and owner images
-  ✔ real plugin looks up paImGateway and ignores the legacy service (161.422802ms)
-✔ real DSH request/reply, shutdown recovery, compaction and owner images (13752.064998ms)
-ℹ DSH log: /data/pa-work/pa-agentmsg/repo/.smoke-iNuGTP/dsh.log
-ℹ tests 2
+  ✔ real plugin looks up paImGateway and ignores the legacy service (206.67661ms)
+  ✔ real DSH custom request, raise, delegation and background hint (1364.875484ms)
+  ✔ late gateway uses im_send and settles owner input after an empty answer (81.865355ms)
+✔ real DSH request/reply, shutdown recovery, compaction and owner images (15660.073315ms)
+ℹ DSH log: /data/pa-work/tmp/pa-agentmsg-smoke-ADJdk4/dsh.log
+ℹ tests 4
 ℹ suites 0
-ℹ pass 2
+ℹ pass 4
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 13754.980807
- 
+ℹ duration_ms 15757.834467

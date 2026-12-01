@@ -1,16 +1,23 @@
 import { createServer } from "node:http";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
+import { defineTool } from "@deepseek-ai/dsh-tools";
 import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 export const name = "pa-agentmsg-smoke";
-export const inject = ["agents", "attachments", "paAgentmsg", "sessions"];
+export const inject = ["agents", "attachments", "paAgentmsg", "sessions", "tools"];
 
 export function apply(ctx) {
+  ctx.tools.register(defineTool({
+    name: "fixture_delegate", description: "模拟交办", parameters: {},
+    output: { schema: { type: "string" }, render: (_args, text) => [{ type: "text", text }] },
+    async execute() { return "已交办"; },
+  }));
   const event = data => appendFileSync(process.env.SMOKE_LOG, JSON.stringify(data) + "\n");
-  const unregisterGateway = ctx.provide("paImGateway", {
+  let unregisterGateway;
+  const installGateway = () => unregisterGateway ??= ctx.provide("paImGateway", {
     async toContentParts([file]) {
       if (!readFileSync(process.env.SMOKE_LOG, "utf8").includes("image-conversion-started")) {
         event({ kind: "image-conversion-started" });
@@ -20,6 +27,20 @@ export function apply(ctx) {
       return [{ type: "image", attachment }];
     },
   });
+  if (process.env.SMOKE_GATEWAY) installGateway();
+  ctx.tools.register(defineTool({
+    name: "im_send", description: "模拟发给用户", parameters: {
+      text: { type: "string", required: true }, topic: { type: "string" },
+      options: { type: "array", items: { type: "string" } },
+    },
+    output: { schema: { type: "string" }, render: (_args, text) => [{ type: "text", text }] },
+    async execute(args, exec) {
+      const result = ctx.paAgentmsg.imSend({ ...args, session: String(exec.agent.session.id) });
+      if ("error" in result) return result.error;
+      event({ kind: "gateway-send", ...result, text: args.text });
+      return "已发";
+    },
+  }), { when: () => !!ctx.get("paImGateway") });
   const unregister = ctx.paAgentmsg.setUserRecipient({
     id: "smoke",
     relayChannels: ["relayed"],
@@ -60,7 +81,22 @@ export function apply(ctx) {
     try {
       const agent = ctx.agents.get("smoke-a");
       if (!agent || !ctx.agents.get("smoke-b")) { res.statusCode = 503; res.end(); return; }
-      if (req.url.startsWith("/defect/")) {
+      if (req.url === "/gateway") {
+        installGateway();
+        res.end("ok");
+      } else if (req.url.startsWith("/gateway/")) {
+        await agent.whenIdle();
+        const mode = req.url.slice("/gateway/".length);
+        res.end(JSON.stringify(await ctx.paAgentmsg.userMessage({ id: "gateway:" + mode, channel: "gateway-im",
+          conversation: "fixture", text: "SMOKE_GATEWAY_" + mode, at: new Date().toISOString(), attachments: [] })));
+      } else if (req.url === "/background") {
+        agent.followup(createUserMessage({ source: { kind: "pa-agentmsg" }, content: [{ type: "text", text: "SMOKE_BACKGROUND" }] }));
+        res.end("ok");
+      } else if (req.url.startsWith("/throw/")) {
+        const mode = req.url.slice("/throw/".length);
+        res.end(JSON.stringify(await ctx.paAgentmsg.userMessage({ id: "smoke:throw:" + mode, channel: "smoke",
+          conversation: "fixture", at: new Date().toISOString(), text: "SMOKE_OWNER_THROW_" + mode, attachments: [] })));
+      } else if (req.url.startsWith("/defect/")) {
         const marker = req.url.slice("/defect/".length);
         const at = new Date().toISOString();
         const ack = marker.startsWith("DEFECT_BG_")
@@ -85,6 +121,7 @@ export function apply(ctx) {
       } else if (req.url === "/legacy-image") {
         await agent.whenIdle();
         await unregisterGateway();
+        unregisterGateway = undefined;
         const legacyServiceKey = "pa" + "Channels";
         ctx.provide(legacyServiceKey, {
           async toContentParts() {

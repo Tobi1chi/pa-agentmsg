@@ -84,23 +84,27 @@ function lastOwnerAt(session: Session): number | null {
   return null;
 }
 
-function excerpts(session: Session): string[] {
+export function excerpts(session: Session): string[] {
   const result: string[][] = [];
+  const successful = new Set<string>();
   let group: string[] = [];
-  let owner = false;
+  let exchange = false;
   const clean = (text: string) => text.replace(/<pa-memory-recall>[\s\S]*?<\/pa-memory-recall>/g, "").trim().slice(0, 400);
   for (const e of history(session)) {
     if (e.type === "user/message" && e.data.source.kind === "user") {
       const text = clean(textOf(e.data.content));
-      if (text) { group.unshift(`用户：${text}`); owner = true; }
-    } else if (e.type === "assistant/message") {
-      const text = clean(textOf(e.data.message.content));
-      if (text) group.unshift(`PA：${text}`);
+      if (text) { group.unshift(`用户：${text}`); exchange = true; }
+    } else if (e.type === "tool/result" && !e.data.message.isError) {
+      successful.add(e.data.message.toolCallId);
+    } else if (e.type === "assistant/message" || (e.type === "tool/call" && e.data.name === "im_send" && successful.has(e.data.callId))) {
+      const text = clean(e.type === "assistant/message" ? textOf(e.data.message.content) : JSON.parse(e.data.arguments).text);
+      if (text) { group.unshift(`PA：${text}`); exchange ||= e.type === "tool/call"; }
     } else if (e.type === "turn/start") {
-      if (owner) result.unshift(group);
+      if (exchange) result.unshift(group);
       if (result.length >= 6) break;
+      successful.clear();
       group = [];
-      owner = false;
+      exchange = false;
     }
   }
   return result.flat();
@@ -110,7 +114,6 @@ interface Pending { agent: string; night: number; occurred: number; received: nu
 interface ManagerOptions {
   path: string;
   agents: string[];
-  main: string;
   core: Pick<Core, "openCardsText">;
   config?: ContextOptions;
   timeZone?: string;
@@ -169,11 +172,11 @@ export function createContextManager(o: ManagerOptions) {
     const rows = db.prepare(`
       SELECT due, json_extract(card,'$.id') id, json_extract(card,'$.goal') text FROM topics
         WHERE json_extract(card,'$.closed')=0
-          AND (? OR json_extract(card,'$.owner')=? OR EXISTS(SELECT 1 FROM json_each(card,'$.participants') WHERE value=?))
+          AND (json_extract(card,'$.owner')=? OR EXISTS(SELECT 1 FROM json_each(card,'$.participants') WHERE value=?))
       UNION ALL SELECT deadline, 'm-' || m.seq, m.body FROM requests r JOIN messages m USING(seq)
         WHERE r.state IN ('open','accepted') AND (m.sender=? OR m.recipient=?)
       UNION ALL SELECT due, 'w-' || seq, coalesce(note,'定时提醒') FROM watches WHERE agent=?
-      ORDER BY due`).all(+(id === o.main), id, id, id, id, id) as { due: number | null; id: string; text: string }[];
+      ORDER BY due`).all(id, id, id, id, id) as { due: number | null; id: string; text: string }[];
     const due = rows.flatMap(r => r.due !== null && r.due <= end
       ? [`${r.id} ${r.text.slice(0, 120)}（${clock(r.due, now)}）`] : []);
     return [

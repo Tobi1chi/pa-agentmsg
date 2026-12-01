@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
@@ -37,12 +38,29 @@ function fakeModel(requests) {
     const topic = /已开 (T-\d+)/.exec(latest)?.[1];
     const target = /(m-\d+)[^\n]*\[request[^\n]*SMOKE_REQUEST/.exec(latest)?.[1];
     const targetTopic = /(T-\d+) SMOKE_TOPIC/.exec(latest)?.[1];
+    const throwMode = /SMOKE_OWNER_THROW_(bubble|delegate)/.exec(fresh)?.[1];
+    const custom = /(m-\d+)[^\n]*\[handoff[^\n]*SMOKE_WORK_(bubble|delegate)/.exec(latest);
     const activeText = last.role === "tool"
       ? messages[boundary]?.tool_calls?.[0]?.function?.arguments?.match(/DEFECT_(BG|MAIN)_TOOL(?=_SENT_ONCE)/)?.[0] ?? "" : fresh;
     const defect = ["DEFECT_NEW", "DEFECT_RESUME"].find(tag => activeText.includes(tag)) ?? activeText.match(/DEFECT_[A-Z_]+/)?.[0];
     const prior = requests.filter(r => r.defect === defect);
     const reminder = /用户这句/.test(activeText);
-    if (defect === "DEFECT_FAIL" || defect === "DEFECT_WAIT") {
+    if (last.role === "tool" && messages[boundary]?.tool_calls?.[0]?.function?.name === "im_send") {
+      answer = "";
+    } else if (fresh.includes("SMOKE_GATEWAY_send") && call.includes("im_send")) {
+      action = ["im_send", { text: "SMOKE_GATEWAY_SENT", topic: "T-1", options: ["继续"] }];
+    } else if (fresh.includes("SMOKE_GATEWAY_plain")) {
+      answer = "SMOKE_GATEWAY_PLAIN";
+    } else if (throwMode && last.role !== "tool" && call.includes("send")) {
+      action = ["send", { topic: "T-1", to: "browser", type: " Handoff ", body: "SMOKE_WORK_" + throwMode, " PROOF ": "还有一份发票" }];
+    } else if (custom && call.includes("raise")) {
+      action = ["raise", { request: custom[1], kind: "缺材料",
+        reason: "SMOKE_EXCEPTION_" + custom[2] + " m-900 缺少原件", need: "T-11 补发文件" }];
+    } else if (/\[raise\][\s\S]*SMOKE_EXCEPTION_delegate/.test(latest) && call.includes("fixture_delegate")) {
+      action = ["fixture_delegate", {}];
+    } else if (fresh.includes("SMOKE_BACKGROUND")) {
+      answer = "SMOKE_BACKGROUND_OK";
+    } else if (defect === "DEFECT_FAIL" || defect === "DEFECT_WAIT") {
       requests.push({ defect, messages: messages.map(m => text(m.content)), status: 500 });
       res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: { message: "fixture failure" } }));
       return;
@@ -61,9 +79,10 @@ function fakeModel(requests) {
     } else if (fresh.includes("SMOKE_OWNER_INTERRUPTED")) {
       action = ["send", { topic: "T-1", to: "user", type: "inform", body: "SMOKE_CRASH_NOTICE" }];
     } else if (fresh.includes("SMOKE_OWNER_INTENT") && call.includes("open_topic")) {
-      action = ["open_topic", { goal: "SMOKE_TOPIC", with: ["b"] }];
+      action = ["open_topic", { goal: "SMOKE_TOPIC", with: ["browser"] }];
     } else if (topic && last.role === "tool" && call.includes("send")) {
-      action = ["send", { topic, to: "b", type: "request", body: "SMOKE_REQUEST" }];
+      action = ["send", { topic, to: "browser", type: "request", body: "SMOKE_REQUEST",
+        refs: [], reply_to: "", status: "accepted", deadline: "", urgent: true, options: [] }];
     } else if (target && targetTopic && call.includes("send")) {
       action = ["send", { topic: targetTopic, to: "a", type: "reply", body: "SMOKE_REPLY", reply_to: target }];
     } else if (latest.includes("SMOKE_REPLY")) {
@@ -103,7 +122,7 @@ async function listen(server) {
 
 test("real DSH request/reply, shutdown recovery, compaction and owner images", { timeout: 60_000 }, async t => {
   assert.ok(dsh, "Set DSH_BIN to the DSH 0.2.2-rc.5 executable");
-  const run = mkdtempSync(join(repo, ".smoke-"));
+  const run = mkdtempSync(join(tmpdir(), "pa-agentmsg-smoke-"));
   const home = join(run, "home"), profile = join(home, "profiles/agentmsg");
   const workspace = join(run, "workspace"), data = join(run, "data");
   mkdirSync(join(profile, "node_modules"), { recursive: true });
@@ -145,21 +164,24 @@ test("real DSH request/reply, shutdown recovery, compaction and owner images", {
   config:
     dataDir: ${JSON.stringify(data)}
     cwd: ${JSON.stringify(workspace)}
+    kinds: { handoff: { expectReply: true, wake: true, hint: 交办 } }
+    fields: { proof: 相关材料 }
+    delegateTools: [fixture_delegate]
     context: { idleMinutes: 0, checkMs: 100, windowStart: "00:00", windowEnd: "00:00" }
     limits: { maxAttempts: 2, retryBackoffMs: [900] }
     agents:
-      - { id: a, name: 主PA, session: smoke-a, main: true, tools: [open_topic, send] }
-      - { id: b, name: 信息助理, session: smoke-b, tools: [send], subscribes: [smoke.defect] }
+      - { id: a, name: 主PA, session: smoke-a, main: true, tools: [open_topic, send, fixture_delegate, im_send] }
+      - { id: browser, name: 信息助理, session: smoke-b, tools: [send, raise], subscribes: [smoke.defect] }
 `);
   const log = join(run, "dsh.log"), deliveries = join(run, "deliveries.jsonl");
   writeFileSync(log, "");
   t.diagnostic(`DSH log: ${log}`);
   const op = route => fetch(`http://127.0.0.1:${port}/${route}`, { signal: AbortSignal.timeout(1000) }).catch(() => undefined);
-  async function boot() {
+  async function boot(gateway = false) {
     const child = spawn(dsh, ["--profile", "agentmsg"], {
       cwd: workspace,
       env: { PATH: process.env.PATH, HOME: home, TMPDIR: run, DSH_HOME: home, DSH_TELEMETRY_DISABLED: "1",
-        SMOKE_KEY: "fake-local", SMOKE_LOG: deliveries, SMOKE_PORT: String(port) },
+        SMOKE_KEY: "fake-local", SMOKE_LOG: deliveries, SMOKE_PORT: String(port), SMOKE_GATEWAY: gateway ? "1" : "" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const exited = new Promise((resolve, reject) => {
@@ -181,7 +203,10 @@ test("real DSH request/reply, shutdown recovery, compaction and owner images", {
   }
   const stop = await boot();
   assert.deepEqual(await (await op("owner")).json(), { accepted: true, duplicate: false });
-  await waitFor(() => requests.some(r => r.answer === "SMOKE_AWAKE"), "A to see B's reply");
+  const inboxWake = await waitFor(() => requests.find(r => r.answer === "SMOKE_AWAKE"), "A to see B's reply");
+  const ownerTurn = requests.find(r => r.action?.[0] === "open_topic");
+  assert.match(ownerTurn.messages.join("\n"), /（这轮的正文会直接发给用户，别再 send 给 user 说一遍。）/);
+  assert.match(inboxWake.latest, /SMOKE_REPLY[\s\S]*（这轮的正文用户看不到：.*正文写「无」结束。）/);
   assert.equal(requests.filter(r => r.action?.[1].body === "SMOKE_REQUEST").length, 1);
   assert.equal(requests.filter(r => r.action?.[1].body === "SMOKE_REPLY").length, 1);
   assert.equal(requests.filter(r => r.messages.some(m => m.includes("SMOKE_OWNER_INTENT"))).length > 0, true);
@@ -236,7 +261,7 @@ test("real DSH request/reply, shutdown recovery, compaction and owner images", {
   assert.equal((await op("graceful")).ok, true);
   await waitFor(() => readFileSync(deliveries, "utf8").includes("graceful-flushing"), "a completed turn with flush still pending");
   assert.deepEqual(await afterCrash("SIGTERM"), { code: 0, signal: null });
-  const beforeImage = await boot();
+  const beforeImage = await boot(true);
   assert.equal(db.prepare("SELECT state FROM requests").get()?.state, "done");
   assert.equal(db.prepare("SELECT state FROM owner_inbox WHERE id='smoke:owner:3'").get()?.state, "done");
   assert.equal(requests.filter(r => r.answer === "SMOKE_GRACEFUL_ACK").length, 1);
@@ -245,7 +270,7 @@ test("real DSH request/reply, shutdown recovery, compaction and owner images", {
   await waitFor(() => readFileSync(deliveries, "utf8").includes("image-conversion-started"), "image conversion to begin");
   assert.equal(requests.some(r => r.messages.some(m => m.includes("SMOKE_TEXT_AFTER_PHOTO"))), false);
   await beforeImage("SIGKILL");
-  const afterImage = await boot();
+  const afterImage = await boot(true);
   await t.test("real plugin looks up paImGateway and ignores the legacy service", async () => {
     const withImage = await waitFor(() => requests.find(r => r.imageUrls.some(url => /^data:image\/\w+;base64,/.test(url))),
       "the real DSH model request to include the recovered image");
@@ -266,7 +291,7 @@ test("real DSH request/reply, shutdown recovery, compaction and owner images", {
   const receipt = key => readFileSync(deliveries, "utf8").trim().split("\n").map(JSON.parse).filter(d => d.key === key);
   const runDefect = async marker => assert.deepEqual(await (await op("defect/" + marker)).json(), { accepted: true, duplicate: false });
   const background = key => db.prepare(`SELECT i.state,i.attempt FROM inputs x JOIN inbox i USING(seq)
-    WHERE x.id=? AND i.agent='b'`).get(key);
+    WHERE x.id=? AND i.agent='browser'`).get(key);
   const reminderRow = key => db.prepare(`SELECT i.state,i.attempt,m.body FROM owner_inbox u
     JOIN messages m ON m.type='system' AND json_extract(m.payload,'$.causedBy')=('m-' || u.seq)
     JOIN inbox i ON i.seq=m.seq AND i.agent='a' WHERE u.id=?`).get(key);
@@ -314,4 +339,59 @@ test("real DSH request/reply, shutdown recovery, compaction and owner images", {
   assert.equal(receipt("undone:DEFECT_FAIL").length, 1);
   assert.equal(requests.filter(r => r.defect === "DEFECT_FAIL" && r.status === 500).length, 3);
   assert.equal(requests.filter(r => r.defect === "DEFECT_WAIT" && r.status === 500).length, 2);
+
+  await t.test("real DSH custom request, raise, delegation and background hint", async () => {
+    assert.equal((await op("background")).ok, true);
+    const bg = await waitFor(() => requests.find(r => r.answer === "SMOKE_BACKGROUND_OK"), "background turn");
+    assert.match(bg.latest, /正文用户看不到/);
+    for (const mode of ["bubble", "delegate"]) {
+      assert.equal((await (await op("throw/" + mode)).json()).accepted, true);
+      const raised = await waitFor(() => requests.find(r => r.action?.[0] === "raise"
+        && r.action[1].reason.includes("SMOKE_EXCEPTION_" + mode)), mode + " tool call");
+      assert.match(raised.latest, /\[handoff[^\]]*\].*（proof：还有一份发票）/);
+      const seq = Number(raised.action[1].request.slice(2));
+      const result = await waitFor(() => {
+        const row = db.prepare(`SELECT i.state,i.caught,r.state AS request_state,x.root FROM requests r JOIN messages m
+          ON r.answer=('m-' || m.seq) JOIN raises x ON x.seq=m.seq JOIN inbox i ON i.seq=m.seq
+          WHERE r.seq=? AND i.agent='a'`).get(seq);
+        return row?.state === "done" && row;
+      }, mode + " raise to settle");
+      assert.equal(result.request_state, "raised");
+      assert.equal(result.caught, mode === "delegate" ? 1 : 0);
+      const key = "raise:" + result.root;
+      if (mode === "delegate") {
+        assert.equal(receipt(key).length, 0);
+        assert.equal(db.prepare("SELECT 1 FROM deliveries WHERE key=?").get(key), undefined);
+      } else {
+        const [d] = await waitFor(() => receipt(key).length && receipt(key), "raised exception to reach the owner");
+        assert.equal(d.inReplyTo, "smoke:throw:bubble");
+        assert.equal(d.topic, "T-1");
+        assert.match(d.text, /缺少原件。需要补发文件。/);
+        assert.doesNotMatch(d.text, /m-900|T-11|缺材料/);
+        assert.equal(receipt(key).length, 1);
+      }
+    }
+  });
+
+  await t.test("late gateway uses im_send and settles owner input after an empty answer", async () => {
+    assert.equal((await op("gateway")).ok, true);
+    assert.equal((await (await op("gateway/send")).json()).accepted, true);
+    const ownerState = id => db.prepare("SELECT state FROM owner_inbox WHERE id=?").get(id)?.state;
+    const sent = await waitFor(() => {
+      const result = requests.find(r => r.action?.[0] === "im_send");
+      return result && ownerState("gateway:send") === "done" && result;
+    }, "im_send and owner turn settlement");
+    assert.match(sent.messages.join("\n"), /要让用户看到就用 im_send/);
+    assert.doesNotMatch(sent.latest, /正文会直接发给用户|正文用户看不到/);
+    assert.equal(reminderRow("gateway:send"), undefined);
+    const row = db.prepare("SELECT key,delivered FROM deliveries WHERE json_extract(payload,'$.text')='SMOKE_GATEWAY_SENT'").get();
+    assert.ok(row?.delivered);
+    const records = receipt(row.key);
+    assert.deepEqual(records.map(r => r.kind), ["gateway-send"]);
+    assert.deepEqual(records[0].buttons, [{ id: row.key + ":1", label: "继续" }]);
+    assert.equal((await (await op("gateway/plain")).json()).accepted, true);
+    await waitFor(() => ownerState("gateway:plain") === "done", "the main IM plain-text turn");
+    assert.ok(requests.some(r => r.answer === "SMOKE_GATEWAY_PLAIN"));
+    assert.equal(db.prepare("SELECT 1 FROM deliveries WHERE json_extract(payload,'$.text')='SMOKE_GATEWAY_PLAIN'").get(), undefined);
+  });
 });

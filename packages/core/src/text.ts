@@ -13,16 +13,16 @@ export function refuse(code: string, text: string): never {
   throw new AgentmsgError(code, text);
 }
 
-export function deadline(text: string, now: number): number {
+export function parseDeadline(text: string, now: number): number | null {
   const relative = /^\+(\d+)([mhd])$/.exec(text);
   const at = relative
     ? now + Number(relative[1]) * ({ m: 60_000, h: 3_600_000, d: 86_400_000 }[relative[2]]!)
-    : /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d\d:\d\d)$/i.test(text) ? Date.parse(text) : NaN;
-  if (!Number.isFinite(at) || Math.abs(at) > 8.64e15) {
-    refuse("bad_deadline", "时间请写成 +30m、+2h、+1d，或带时区的日期时间。");
-  }
-  return at;
+    : /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/i.test(text) ? Date.parse(text.replace(" ", "T")) : NaN; // 没写时区按本机时区
+  return Number.isFinite(at) && Math.abs(at) <= 8.64e15 ? at : null;
 }
+
+export const deadline = (text: string, now: number) => parseDeadline(text, now)
+  ?? refuse("bad_deadline", "时间请写成 +30m、+2h、+1d，或 2026-01-31T20:00。");
 
 export const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -78,5 +78,7 @@ export function messageText(m: Message, agent: string, name: (id: string) => str
   clock: (at: number) => string, now: number): string {
   const due = m.deadline === null ? "" : `，${clock(m.deadline)} 前`;
   const stamp = now - m.createdAt > 600_000 ? `${clock(m.createdAt)} ` : "";
-  return `${stamp}${m.id} ${name(m.from)}→${m.to === agent ? "你" : m.to ? name(m.to) : "大家"} [${m.type}${due}] ${m.body}${m.refs.length ? ` (refs: ${m.refs.join(", ")})` : ""}`;
+  const status = m.status && m.status !== "done" ? ` ${m.status}` : "";
+  const extra = Object.entries(m.fields ?? {}).map(([key, value]) => `（${key}：${value}）`).join("");
+  return `${stamp}${m.id} ${name(m.from)}→${m.to === agent ? "你" : m.to ? name(m.to) : "大家"} [${m.type.replace(/^custom:/, "")}${status}${due}] ${m.body}${extra}${m.type !== "raise" && m.refs.length ? ` (refs: ${m.refs.join(", ")})` : ""}`;
 }

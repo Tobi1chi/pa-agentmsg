@@ -8,6 +8,7 @@ interface PaSource {
   readonly token?: boolean;
   readonly batch?: boolean;
   readonly messageIds?: string[];
+  readonly replyTo?: string;
 }
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap { "pa-agentmsg": PaSource }
@@ -68,6 +69,29 @@ export function unansweredToolStep(newestFirst: Iterable<SessionEvent>, turn: nu
     if (e.type === "turn/start" || (e.type === "turn/end" && e.data.turn !== turn)) break;
     if (main && e.type === "assistant/message" && e.data.turn === turn && textOf(e.data.message.content).trim()) break;
     if (e.type === "tool/result" && e.data.turn === turn && !e.data.message.isError) return e.data.step;
+  }
+}
+
+export function delegatedTool(newestFirst: Iterable<SessionEvent>, result: SessionEvent<"tool/result">, names: ReadonlySet<string>) {
+  if (result.data.message.isError) return false;
+  for (const e of newestFirst) {
+    if (e.type === "turn/start") break;
+    if (e.type === "tool/call" && e.data.turn === result.data.turn && e.data.callId === result.data.message.toolCallId) {
+      return names.has(e.data.name);
+    }
+  }
+  return false;
+}
+
+const imTools = new Set(["im_send"]);
+export function answeredByImSend(newestFirst: Iterable<SessionEvent>, turn: number): number | undefined {
+  for (const e of newestFirst) {
+    if (e.type === "turn/start" || (e.type === "turn/end" && e.data.turn !== turn)) return;
+    if (e.type === "user/message" && e.data.source.kind === "user") return;
+    if (e.type === "tool/result" && e.data.turn === turn && !e.data.message.isError) {
+      if (delegatedTool(newestFirst, e, imTools)) return e.data.step;
+      return;
+    }
   }
 }
 
@@ -152,11 +176,13 @@ export function preStep(options: {
         const source = ownerSource(m.source);
         return source?.attachmentParts && source.id ? [source.id] : [];
       });
-      const batch = options.core.take(id, { turn: payload.turn, step: payload.step, token, userIds,
+      const hasUser = payload.messages.some(m => m.source.kind === "user");
+      const batch = options.core.take(id, { turn: payload.turn, step: payload.step, token, userIds, ...(hasUser ? { hasUser } : {}),
         ...(attachmentPartIds.length ? { attachmentPartIds } : {}) });
       if (batch?.text) {
         messages.push(createUserMessage({ content: [{ type: "text", text: batch.text }],
-          source: { kind: "pa-agentmsg", messageIds: batch.messageIds, batch: true } }));
+          source: { kind: "pa-agentmsg", messageIds: batch.messageIds, batch: true,
+            ...(batch.replyTo ? { replyTo: batch.replyTo } : {}) } }));
       }
       if (payload.step === 1 && !messages.length && (token || userIds.length)) options.empty(payload.agent);
       return fallback;

@@ -16,8 +16,8 @@ export function openStore(path: string) {
   }
   tx(() => {
     const version = db.prepare("PRAGMA user_version").get()?.user_version;
-    if (version === 3) return;
-    if (version !== 0 && version !== 1 && version !== 2) throw new Error(`不支持的收件箱数据库版本：${version}`);
+    if (version === 4) return;
+    if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new Error(`不支持的收件箱数据库版本：${version}`);
     if (version === 0) db.exec(`
       CREATE TABLE topics (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, card TEXT NOT NULL,
@@ -94,12 +94,21 @@ export function openStore(path: string) {
         WHERE m.seq=inbox.seq
       ) WHERE redelivered=1 AND seq IN (SELECT seq FROM messages WHERE type='system' AND body LIKE '用户这句还没回：%');
     `);
-    db.exec(`
+    if (version < 3) db.exec(`
       ALTER TABLE inbox ADD COLUMN taken_step INTEGER;
       ALTER TABLE inbox ADD COLUMN carried TEXT;
       ALTER TABLE owner_inbox ADD COLUMN taken_step INTEGER;
       CREATE TABLE undone_notices (owner_id TEXT PRIMARY KEY);
-      PRAGMA user_version=3;
+    `);
+    db.exec(`
+      ALTER TABLE requests ADD COLUMN parent INTEGER;
+      ALTER TABLE inbox ADD COLUMN caught INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX request_parent ON requests(parent);
+      CREATE TABLE raises (
+        seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
+        root INTEGER NOT NULL, origin INTEGER, work INTEGER, trail TEXT NOT NULL, payload TEXT NOT NULL
+      );
+      PRAGMA user_version=4;
     `);
   });
   const statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();

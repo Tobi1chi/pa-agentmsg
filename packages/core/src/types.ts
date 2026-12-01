@@ -1,7 +1,7 @@
 export interface AgentCard { id: string; name: string; main?: boolean; can?: string[]; subscribes?: string[]; model?: string }
 export type WakeMode = "followup" | "steer";
 export interface Transport {
-  /** "offline": no live agent; core keeps everything pending and calls wake() again when recover() is called. */
+  /** "offline": no live agent. Pending requests and raises escalate after offlineMs. */
   status(agent: string): "idle" | "running" | "offline";
   /** Ask the host to start/step the agent. Carries NO content. May throw; core retries on next tick. */
   wake(agent: string, mode: WakeMode): void;
@@ -10,7 +10,8 @@ export interface Transport {
 }
 export interface Limits {
   mergeWindowMs: number;        // 300   non-urgent wake waits this long so a burst becomes one wake
-  maxHops: number;              // 8
+  maxHops: number;              // 0 disables refusal
+  offlineMs: number;            // 120_000
   requestTimeoutMs: number;     // 30 min, when a request has no deadline
   topicMaxMessages: number;     // 60
   topicMaxAgeMs: number;        // 7 days, when the card has no deadline
@@ -22,7 +23,13 @@ export interface Limits {
   cancelQuietMs: number;        // 30_000
   keepDoneMs: number;           // 30 days, purge done rows older than this (never open topics/requests/undelivered)
 }
-export interface CoreOptions {
+export interface MessageFormat {
+  kinds?: Record<string, { wake?: boolean; wakeOwner?: boolean; expectReply?: boolean; hint?: string } | null>;
+  statuses?: Record<string, { wake?: boolean; ends?: boolean; hint?: string } | null>;
+  fields?: Record<string, string>;
+  prompt?: string | null;
+}
+export interface CoreOptions extends MessageFormat {
   dbPath: string;               // ":memory:" allowed
   agents: AgentCard[];          // exactly one main
   transport: Transport;
@@ -30,6 +37,7 @@ export interface CoreOptions {
   now?: () => number;
   timeZone?: string;              // display timezone, default Asia/Shanghai
   quietKinds?: string[];          // event-kind globs, default ["voice.ended"]
+  imGateway?: () => boolean;
   /** External text filter (pa-policy). Awaited before an event/message with trust "external" is stored. Failure -> store original. */
   filterExternal?: (text: string, meta: { source: string; kind: string }) => Promise<string>;
   onLog?: (level: "info" | "warn" | "error", msg: string) => void;
@@ -41,9 +49,15 @@ export interface Core {
   userMessage(m: UserMessage): Promise<Ack>;
   userAction(a: InboundAction): Promise<Ack>;
   setUserRecipient(r: UserRecipient): () => void;     // several allowed
+  openCards(): OpenCard[];
+  reminders(): Reminder[];
+  onChange(cb: () => void): () => void;
 
   // ---- agent operations (tools call these). Throw AgentmsgError{code,message} on refusal ----
   send(from: string, a: SendArgs): SendResult;
+  imSend(agent: string, a: ImSendArgs): ImSendResult;
+  raise(from: string, a: RaiseArgs): { id: string; note?: string };
+  delegated(agent: string, turn: number): void;
   openTopic(from: string, a: OpenTopicArgs): OpenTopicResult;
   readTopic(from: string, a: ReadTopicArgs): TopicView | TopicList;
   updateCard(from: string, a: UpdateCardArgs): Card;
@@ -51,9 +65,9 @@ export interface Core {
 
   // ---- host (DSH adapter) side: pull delivery ----
   /** Called at each pre-step. token=true when one of our wake tokens was claimed in this step. userIds = ids of our user messages claimed in this step. */
-  take(agent: string, p: { turn: number; step: number; token: boolean; userIds?: string[]; attachmentPartIds?: string[] }): Batch | null;
+  take(agent: string, p: { turn: number; step: number; token: boolean; userIds?: string[]; attachmentPartIds?: string[]; hasUser?: boolean }): Batch | null;
   /** Turn finished. Everything taken in that turn is settled by outcome. */
-  settle(agent: string, p: { turn: number; outcome: "completed" | "error" | "cancelled" | "lost"; lastSuccessfulToolStep?: number }): void;
+  settle(agent: string, p: { turn: number; outcome: "completed" | "error" | "cancelled" | "lost"; lastSuccessfulToolStep?: number; imSendStep?: number }): void;
   /** Our user message was discarded from the host inbox before being taken. */
   userDiscarded(agent: string, id: string, cause: "cancelled" | "lost"): void;
   /** Agent (re)attached. Everything taken-but-unsettled or queued-to-host becomes pending again, flagged redelivered. `seenIds`: user message ids already visible in the session history. Then pumps. */
@@ -79,30 +93,37 @@ export interface Core {
   card(topic: string): Card | null;
 }
 export type Ack = { accepted: boolean; duplicate: boolean };
-export type RequestState = "open" | "accepted" | "rejected" | "done" | "failed" | "timeout" | "cancelled";
+export type RequestState = "open" | "accepted" | "rejected" | "done" | "failed" | "timeout" | "cancelled" | "raised";
 
-export type MessageType = "request" | "reply" | "inform" | "propose" | "done";
+export type MessageType = string;
 export interface SendArgs {
-  topic: string; to?: string; type: MessageType; body: string;
+  topic: string; to?: string; type?: MessageType; body: string;
   refs?: string[]; reply_to?: string;
-  status?: "accepted" | "rejected" | "done" | "failed";  // only with reply; default "done". type "done" == reply+done when reply_to given
+  status?: string;
   deadline?: string;      // ISO 8601 with offset, or "+30m" / "+2h" / "+1d"
-  urgent?: boolean; options?: string[];  // options: only to:"user" -> buttons (max 5)
+  urgent?: boolean; options?: string[];
+  [field: string]: unknown;
 }
 export interface SendResult { id: string; topic: string; duplicate: boolean; note?: string }
+export interface ImSendArgs { text: string; options?: string[]; topic?: string }
+export interface ImSendResult { key: string; buttons?: Button[]; topic?: string; duplicate: boolean }
+export interface RaiseArgs { kind?: string; reason: string; need?: string; done?: string; refs?: string[]; request?: string }
 export interface OpenTopicArgs { goal: string; with?: string[]; owner?: string; key?: string; known?: string; next?: string; waiting?: string; deadline?: string; force?: boolean }
-export interface OpenTopicResult { topic: string; existing: boolean; card: Card }
+export interface OpenTopicResult { topic: string; existing: boolean; card: Card; unnotified?: true }
 export interface ReadTopicArgs { topic?: string; after?: string; limit?: number }   // no topic -> list open topics of this agent
 export interface Card { id: string; goal: string; status: string; owner: string; known: string; next: string; waiting: string; deadline: string | null; version: number; closed: boolean; participants: string[]; updatedAt: string }
+export type OpenCard = Pick<Card, "id" | "goal" | "status" | "owner" | "next" | "waiting" | "deadline" | "updatedAt">;
+export interface Reminder { id: string; at: string; note: string }
 export interface UpdateCardArgs { topic: string; version: number; goal?: string; status?: string; owner?: string; known?: string; next?: string; waiting?: string; deadline?: string | null; close?: boolean }
 export interface WatchArgs { event?: string; topic?: string; at?: string; note?: string; cancel?: string }  // none -> list mine
 export interface Batch {
   text: string; messageIds: string[]; topics: string[];
+  replyTo?: string;
   redelivered: boolean;
   /** highest hops among items; used as cause for messages the agent sends this turn */
   hops: number;
 }
-export interface Message { id: string; topic: string | null; from: string; to: string | null; type: MessageType | "event" | "system" | "user"; body: string; refs: string[]; replyTo: string | null; deadline: number | null; causedBy: string | null; hops: number; urgent: boolean; createdAt: number }
+export interface Message { id: string; topic: string | null; from: string; to: string | null; type: string; status?: string; fields?: Record<string, string>; answered?: boolean; body: string; eventSummary?: string; refs: string[]; replyTo: string | null; deadline: number | null; causedBy: string | null; hops: number; urgent: boolean; createdAt: number }
 
 export interface TopicView { card: Card; messages: Message[] }
 export interface TopicList { topics: Card[] }

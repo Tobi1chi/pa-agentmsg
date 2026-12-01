@@ -1,13 +1,13 @@
-# 验收（2026-11-29，DSH 0.2.2-rc.5 + 假模型，最终代码）
+# 验收（2026-11-30，DSH 0.2.2-rc.5 + 假模型，最终代码）
 
 | 文件 | 内容 | 结果 |
 |---|---|---|
-| hidden-core.out.txt | 隐藏 core 测试（hidden/core.test.ts） | 67/67 |
-| local-unit.out.txt | 本地 core 单测 | 53/53 |
-| remote-unit.out.txt | 远端 core + DSH 适配单测 | 72/72 |
+| hidden-core.out.txt | 隐藏 core 测试（hidden/core.test.ts、raise.test.ts、buffer.test.ts） | 172/172 |
+| local-unit.out.txt | 本地 core 单测 | 131/131 |
+| remote-unit.out.txt | 远端 core + DSH 适配单测 | 161/161 |
 | remote-tc.out.txt | 类型检查 | 通过 |
-| remote-smoke.out.txt | 仓库自带的真 DSH smoke | 2/2 |
-| hidden-integration.out.txt | 隐藏集成，真 DSH（hidden/driver.mjs，V1–V24） | 94/94 |
+| remote-smoke.out.txt | 仓库自带的真 DSH smoke | 4/4 |
+| hidden-integration.out.txt | 隐藏集成，真 DSH（hidden/driver.mjs，V1–V58） | 208/208 |
 
 ## “老王改约”竖线
 - 事件入库 → 信息聚合开跑 309 ms（含 300 ms 合并窗）；→ 用户收到 1065 ms（假模型每步 150 ms，4 次工具）。
@@ -31,3 +31,37 @@
 ## 第七轮：改名 pa-imgateway
 - V24 接真的 pa-imgateway 网关（0.1.0，远端构建）：图片以 image_url 进模型输入，语音转写进用户消息，纯图片消息也一样。
 - 仓库 smoke 另有一条：只提供旧名服务时不会被用到。
+
+## 第八轮：第一次真模型跑出来的两处（V25–V27，假模型）
+- 可选参数全填空的 send（原样参数）派得出去，请求 open → done，用户收到一次；其余四个工具全填空也正常。
+- update_card 空值 = 不改；写「无」清除已知、下一步、在等、截止。
+- 主 PA 的收件末尾带一句：用户轮/补答提醒轮正文会发给用户，收件箱叫醒的轮正文看不到。用户在叫醒轮中途插话时，改用前一句。
+- 没跑真模型；提示有没有用要看重跑结果。
+
+## 第九轮：第二次真模型跑出来的四处（V28–V31，假模型）
+- V28 先结案再 reply done：主 PA 被叫醒并拿到正文，话题保持结束，request 变 done，重启后不再跑。accepted/failed/rejected 见 hidden-core 73。
+- V29 open_topic 带 with 且没给对方发过消息才提示“还没通知任何人…”。
+- V30 owner/to 写 lead = 调用者；发给自己照旧拒绝。
+- V31 reply + reply_to + to:user 按 inform 发给用户，request 状态不变，之后的正式答复照常。
+- 全量先跑过一次 123/124，唯一失败 V22 是测试假模型端口被占（EADDRINUSE）；把随机端口挪到系统临时端口之外后全量重跑。
+- 没跑真模型。
+
+## 第十轮：第 1 条扩大（V32，假模型）
+- 已结束的话题里发给 user 的 inform/done/reply（含带选项）照常送达，话题和现状卡不动；重复的只送一次，结案前后各说一遍、崩溃重来也一样。request、propose 发给 user 仍被拒。
+- V32 主 PA 被收件箱叫醒，先结案再 send to user：用户收到且只收到一次，SIGKILL 重启后不重复。
+
+## 第十一轮：raise 与可自定义消息格式（V33–V44，假模型）
+- V33 浏览器 raise → 主 PA 重派 → 办成；V34 主 PA 只写「无」→ 用户一条，重启不重复；V35 只用别的工具 → 往上冒一次。
+- V36 三层与两段痕迹；V37 处理途中 SIGKILL/SIGTERM，重投后接住，崩溃前已处理的也算；V38 超时、重试用尽、离线各一次 raise，没有旧提醒，离线回来不重做。
+- V39 邮件事件触发的 raise；V40 插话；V41 自定义类型/状态/字段/prompt；V42 用户答别的助理；V43 开后台子助理算接住、完成通知那轮的提示；V44 完成通知那轮不写编号的 raise。
+- 规则改变的旧用例：core 06 08 15 19 32 33 42 67 81 改了断言，76 80 删掉（换成 raise.test.ts 的 C01–C11）；集成 V25 V27 各改一句断言（系统提示措辞；选项发给助理改成照送）。
+- 没跑真模型。
+
+## 第十二轮：im_send 唯一出口与信息聚合（V45–V58，假模型）
+- V45 先说一句、再带按钮说，正文不进 IM；按钮回答回到原话题；V46 只写正文不发、send 给 user 被拒并指到 im_send、语音那轮正文只给语音。
+- V47 现在说：主PA 上下文里只有一两句和原文编号；V48 攒着：待看卡换上下文后信息聚合还在、主PA 没有，早报一条到用户；V49 asked 直达主PA；V50 信息聚合一直失败，主PA 拿到事件原文和编号。
+- V51 im_send 后空回答算答过，重启不重复；V52 别的工具后空回答照旧补答，回到原会话；V53 im_send 后 SIGKILL，重做拿回原编号；V54 raise 到链顶仍由总线送一次，im_send 不写 topic 也算接住；V55 im_send 后用户又说话。
+- V56 接真的 pa-imgateway（当天工作区代码，远端构建）：按钮、话题错误、只写正文、SIGKILL 后各说一次。V57 换上下文后「最近几轮」有 im_send 说过的话。
+- V58 用户在网页打字：im_send 照常记账、不留待发，重启后不补发；openCards、reminders、onChange。
+- 规则改变的旧用例：core 20、42、52 改断言（提醒只给负责人、主PA 只看自己的话题）。raise.test.ts 和 V1–V44 未改。
+- 没跑真模型。

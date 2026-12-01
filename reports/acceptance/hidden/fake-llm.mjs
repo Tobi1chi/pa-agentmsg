@@ -5,10 +5,11 @@ const port = Number(process.argv[2]), LOG = process.argv[3], THINK = Number(proc
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 const text = c => typeof c === 'string' ? c : (c ?? []).map(b => b.text ?? '').join('')
 const est = s => { let n = 0; for (const ch of s) n += ch.codePointAt(0) > 0x2e80 ? 0.6 : 0.3; return Math.ceil(n) }
-let slowNext = 0, mode = {} // mode[who] = { kind: 'empty' | 'empty-end' | '500', n }
+let script = [], slowNext = 0, mode = {} // mode[who] = { kind: 'empty' | 'empty-end' | '500', n }
 createServer(async (req, res) => {
   let raw = ''; for await (const c of req) raw += c
   if (req.url === '/mode') { mode = JSON.parse(raw); return res.end('ok') }
+  if (req.url === '/script') { script = JSON.parse(raw); return res.end('ok') }
   if (req.url === '/slow') { slowNext = Number(raw); return res.end('ok') }
   const body = JSON.parse(raw)
   const msgs = body.messages.map(m => ({ role: m.role, text: text(m.content), calls: (m.tool_calls ?? []).map(t => ({ n: t.function.name, a: JSON.parse(t.function.arguments || '{}') })) }))
@@ -37,10 +38,36 @@ createServer(async (req, res) => {
   else if (who === 'main' && /停一下/.test(input)) out = { text: '好，停了，先说你这句。' }
   else if (who === 'web' && /request/.test(input) && T && !calls.includes('send')) { const rid = /m-\d+/.exec(input)?.[0]; out = { tool: ['send', { topic: T, to: 'info', type: 'reply', reply_to: rid, body: '有位' }] } }
   else if (who === 'info' && /让浏览器查位/.test(input)) { const plan = [['open_topic', { goal: '查周四餐厅', with: ['web'] }], ['send', { topic: T, to: 'web', type: 'request', body: '周四 18 点有位吗' }]]; const next = plan.find(([n]) => !calls.includes(n)); out = next ? { tool: next } : { text: '派了' } }
+  // --- V25-V27: OpenAI-style calls with every optional parameter filled, and the two kinds of turns
+  const sendAll = o => ['send', { refs: [], reply_to: '', status: 'accepted', deadline: '', urgent: true, options: [], to: '', ...o }]
+  const cardAll = o => ['update_card', { goal: '', status: '', owner: '', known: '', next: '', waiting: '', deadline: '', close: false, ...o }]
+  const step = plan => plan[turn.filter(m => m.role === 'assistant').reduce((n, m) => n + m.calls.length, 0)]
+  const run = (plan, end) => { const n = step(plan); out = n ? { tool: n } : { text: end } }
+  if (who === 'main' && /派浏览器/.test(input) && !/有位/.test(input)) run([['open_topic', { goal: '周四餐厅空位', with: [], owner: '', key: '', known: '', next: '', waiting: '', deadline: '', force: false }], sendAll({ topic: T, to: 'web', type: 'request', body: '周四 18 点有位吗' })], '让浏览器去查了，查到告诉你。')
+  else if (who === 'web' && /主PA→你 \[request/.test(input)) run([sendAll({ topic: T, type: 'reply', status: 'done', reply_to: /(m-\d+) 主PA→你/.exec(input)[1], body: '有位' })], '（完）')
+  else if (who === 'main' && /有位/.test(input) && /慢/.test(all)) run([['slow_work', { ms: 2500 }]], '有位，订好了。')
+  else if (who === 'main' && /有位/.test(input)) run([sendAll({ topic: T, to: 'user', type: 'inform', body: '周四 18 点有位。' })], '无')
+  else if (who === 'main' && /改卡/.test(input)) run([['open_topic', { goal: '改卡试试', deadline: '+2h', waiting: '老王', known: '甲', next: '乙', with: [], owner: '', key: '', force: false }], cardAll({ topic: T, version: 1, status: '一' }), ['read_topic', { topic: '', after: '', limit: 20 }], ['read_topic', { topic: T, after: '', limit: 20 }], cardAll({ topic: T, version: 2, waiting: '无', deadline: ' 无 ' }), ['read_topic', { topic: T, after: '', limit: 20 }], ['watch', { event: '', topic: '', at: '+5h', note: '', cancel: '' }], ['watch', { event: '', topic: '', at: '', note: '', cancel: '' }], sendAll({ topic: T, type: 'inform', body: '大家看', urgent: false }), ['send', { topic: T, to: 'web', type: 'inform', body: '选一个', options: ['a'] }]], '改好了。')
+  // --- V28-V31
+  const rid = (/(m-\d+) 主PA→你 \[request/.exec(input) ?? [])[1]
+  if (who === 'main' && /桌旗/.test(input) && !/YL-1003/.test(input)) run([['open_topic', { goal: '查桌旗物流', owner: 'web', with: ['web'] }], sendAll({ topic: T, to: 'web', type: 'request', body: '桌旗到哪了' })], '去查了。')
+  else if (who === 'web' && rid && /桌旗/.test(input)) run([['update_card', { topic: T, version: 1, status: '查到了', close: true }], sendAll({ topic: T, type: 'reply', status: 'done', reply_to: rid, body: '桌旗已送到 YL-1003' })], '（完）')
+  else if (who === 'main' && /YL-1003/.test(input)) run([['read_topic', { topic: T }]].slice(0, 0), '知道了')
+  else if (who === 'main' && /只开话题/.test(input)) run([['open_topic', { goal: '查车次', with: ['web'], next: '让浏览器助理查' }], ['open_topic', { goal: '自己想想礼物' }], sendAll({ topic: 'T-1', to: 'web', type: 'inform', body: '先看看' }), ['open_topic', { goal: '查车次', with: ['web'] }]], '好。')
+  else if (who === 'main' && /谁是头/.test(input)) run([['open_topic', { goal: '订蛋糕', owner: 'lead', with: ['web'] }], ['update_card', { topic: T, version: 1, owner: 'Lead', status: '一' }], ['send', { topic: T, to: 'lead', type: 'inform', body: '喂' }]], '好。')
+  else if (who === 'main' && /要登录/.test(input)) run([['open_topic', { goal: '买桌布', with: ['web'] }], sendAll({ topic: T, to: 'web', type: 'request', body: '要登录才能买' })], '去办了。')
+  else if (who === 'web' && rid && /要登录/.test(input)) run([sendAll({ topic: T, type: 'reply', to: 'user', status: 'accepted', reply_to: rid, body: '请先登录 https://shop.test/login' }), sendAll({ topic: T, type: 'reply', status: 'done', reply_to: rid, body: '买好了' })], '（完）')
+  // --- V32
+  if (who === 'main' && /查快递柜/.test(input) && !/在 3 号柜/.test(input)) run([['open_topic', { goal: '查快递柜', with: ['web'] }], sendAll({ topic: T, to: 'web', type: 'request', body: '查快递柜' })], '去查了。')
+  else if (who === 'web' && rid && /查快递柜/.test(input)) run([sendAll({ topic: T, type: 'reply', status: 'done', reply_to: rid, body: '在 3 号柜' })], '（完）')
+  else if (who === 'main' && /在 3 号柜/.test(input)) run([['update_card', { topic: T, version: 1, status: '办完', close: true }], sendAll({ topic: T, to: 'user', type: 'inform', body: '快递在 3 号柜。' }), sendAll({ topic: T, to: 'user', type: 'inform', body: '快递在 3 号柜。' })], '无')
+  // --- V33+: scripted by the driver
+  const sc = script.find(x => x.who === who && new RegExp(x.re).test(input) && !(x.not && new RegExp(x.not).test(input)))
+  if (sc) { const fill = { $T: T, $V: ver, $R: (/(m-\d+) \S+→你 \[(?:request|派活)/.exec(input) ?? [])[1], $X: (/(m-\d+) \S+→你 \[raise/.exec(input) ?? [])[1] }; run(sc.plan.map(([n, a]) => [n, JSON.parse(JSON.stringify(a).replace(/"\$V"/g, String(ver)).replace(/\$[TRX]/g, k => fill[k] ?? 'NONE'))]), sc.end ?? '无') }
   const md = mode[who]; let fault = null
   if (md && md.n > 0 && (md.kind !== 'empty-end' || !out.tool)) { md.n--; fault = md.kind; out = { fault } }
   const pt = est(raw)
-  appendFileSync(LOG, JSON.stringify({ at: Date.now(), who, images: body.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'image_url').map(b => b.image_url.url.slice(0, 40)) : []), bytes: raw.length, estTokens: pt, input: input.slice(0, 1500), n: msgs.length, sysCost: est(sys), toolCost: Object.fromEntries((body.tools ?? []).map(t => [t.function.name, est(JSON.stringify(t))])), tools: (body.tools ?? []).map(t => t.function.name), out, roles: msgs.map(m => m.role).join(','), msgs: msgs.map(m => [m.role, m.text.slice(0, 3000)]) }) + '\n')
+  appendFileSync(LOG, JSON.stringify({ at: Date.now(), who, images: body.messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'image_url').map(b => b.image_url.url.slice(0, 40)) : []), bytes: raw.length, estTokens: pt, input: input.slice(0, 1500), n: msgs.length, sysCost: est(sys), schema: Object.fromEntries((body.tools ?? []).filter(t => t.function.name === 'send').map(t => ['send', t.function])), toolCost: Object.fromEntries((body.tools ?? []).map(t => [t.function.name, est(JSON.stringify(t))])), tools: (body.tools ?? []).map(t => t.function.name), out, roles: msgs.map(m => m.role).join(','), msgs: msgs.map(m => [m.role, m.text.slice(0, 3000)]) }) + '\n')
   const d = slowNext || THINK; slowNext = 0; await sleep(d)
   if (fault === '500') { res.writeHead(500, { 'content-type': 'application/json' }); return res.end('{"error":{"message":"boom"}}') }
   res.writeHead(200, { 'content-type': 'text/event-stream' })
