@@ -28,8 +28,12 @@ const date = (time: number) => new Date(time).toISOString();
 const parse = <T>(json: string): T => JSON.parse(json);
 const str = (x: unknown): x is string => typeof x === "string" && !!x.trim();
 export function normalizeDailyNotifyCap(value: unknown): number {
+  if (value && typeof value === "object" && "get" in value && typeof value.get === "function") value = value.get();
   const cap = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
   return Number.isSafeInteger(cap) && cap >= 0 ? cap : defaults.dailyNotifyCap;
+}
+export function isQuietHour(time: string, start: string, end: string): boolean {
+  return start > end ? time >= start || time < end : time >= start && time < end;
 }
 const ownerText = (u: UserMessage) => u.text.trim() ? u.text
   : u.attachments.flatMap(a => a.kind === "voice" && a.transcript?.trim() ? [a.transcript] : []).join("\n")
@@ -71,6 +75,7 @@ export function createCore(o: CoreOptions): Core {
   const l = { ...defaults, ...o.limits, dailyNotifyCap: normalizeDailyNotifyCap(o.limits?.dailyNotifyCap) };
   const now = o.now ?? Date.now;
   const localTime = localTimeFormatter(o.timeZone);
+  const localClock = new Intl.DateTimeFormat("sv-SE", { timeZone: o.timeZone ?? "Asia/Shanghai", timeStyle: "short" });
   const localDay = new Intl.DateTimeFormat("sv-SE", { timeZone: o.timeZone ?? "Asia/Shanghai", dateStyle: "short" });
   const clock = (at: number) => localTime(at, now());
   const store = openStore(o.dbPath);
@@ -145,6 +150,7 @@ export function createCore(o: CoreOptions): Core {
       'SELECT state, deadline, answer, sender AS "from", recipient AS "to" FROM requests JOIN messages USING(seq) WHERE seq=?', seq(id));
     return r ? { id, from: r.from, to: r.to, state: r.state, deadline: r.deadline, ...(r.answer ? { answer: r.answer } : {}) } : null;
   }
+  const addActivity = (at: number) => run("INSERT INTO activity(at,count) VALUES(?,1) ON CONFLICT(at) DO UPDATE SET count=count+1", at);
   function insert(m: Pick<Message, "from" | "type" | "body"> & Partial<Omit<Message, "id" | "createdAt">>, at?: number): Message {
     const receivedAt = now();
     const row = run(`INSERT INTO messages(topic,sender,recipient,type,reply_to,body,created,payload)
@@ -154,6 +160,7 @@ export function createCore(o: CoreOptions): Core {
       ...m, id: `m-${row.lastInsertRowid}`, createdAt: at ?? receivedAt,
     };
     run("UPDATE messages SET payload=? WHERE seq=?", JSON.stringify(value), row.lastInsertRowid);
+    if (m.type !== "system") addActivity(receivedAt);
     return value;
   }
   function enqueue(m: Message, agent: string, wake: boolean) {
@@ -606,7 +613,14 @@ export function createCore(o: CoreOptions): Core {
 
   const core: Core = {
     message, request, card,
-    recordSurfacing: s => tx(() => reactions.record(s)),
+    recordSurfacing(s) {
+      tx(() => reactions.record(s));
+      changed();
+    },
+    surfacingForCall(callId) {
+      const row = get<Payload>("SELECT payload FROM surfacing_calls JOIN surfacings ON surfacings.id=surfacing WHERE call_id=?", callId);
+      return row && { ...parse<Surfacing>(row.payload), callId };
+    },
     recordSurfacingReply: reply => tx(() => reactions.recordReply(reply)),
     recentSurfacings: reactions.recent,
     yesterdaySurfacings: reactions.yesterday,
@@ -617,6 +631,62 @@ export function createCore(o: CoreOptions): Core {
     openCards() {
       return recentOpenCards().map(({ id, goal, status, owner, next, waiting, deadline, updatedAt }) =>
         ({ id, goal, status, owner: name(owner), next, waiting, deadline, updatedAt }));
+    },
+    closedCards(limit = 12) {
+      return all<{ card: string }>(`SELECT card FROM topics WHERE json_extract(card,'$.closed')=1
+        ORDER BY coalesce(json_extract(card,'$.closedAt'),json_extract(card,'$.updatedAt')) DESC,seq DESC LIMIT ?`, Math.max(0, Math.trunc(limit)))
+        .map(({ card }) => {
+          const { id, goal, status, owner, next, waiting, deadline, updatedAt, closedAt } = parse<Card>(card);
+          return { id, goal, status, owner: name(owner), next, waiting, deadline, updatedAt, closed: true, closedAt: closedAt ?? updatedAt };
+        });
+    },
+    cardDetail(id) {
+      const c = card(id);
+      if (!c) return null;
+      const history = all<Payload>("SELECT payload FROM messages WHERE topic=? ORDER BY seq", seq(id, "T"))
+        .map(({ payload }) => {
+          const { id, from, body, eventSummary, createdAt, refs } = parse<Message>(payload);
+          return { id, from, body, createdAt, refs, ...(eventSummary ? { summary: eventSummary } : {}) };
+        });
+      return { ...c, owner: name(c.owner), ...(c.closed ? { closedAt: c.closedAt ?? c.updatedAt } : {}),
+        history, refs: [...new Set(history.flatMap(m => m.refs))] };
+    },
+    activityCounts({ from, to, timeZone }) {
+      const formatDay = timeZone ? new Intl.DateTimeFormat("sv-SE", { timeZone, dateStyle: "short" }) : localDay;
+      const pad = 86_400_000;
+      const counts: Record<string, number> = {};
+      for (const { at, count } of all<{ at: number; count: number }>(
+        "SELECT at,count FROM activity WHERE at BETWEEN ? AND ?", Date.parse(from) - pad, Date.parse(to) + 2 * pad)) {
+        const day = formatDay.format(at);
+        if (day >= from && day <= to) counts[day] = (counts[day] ?? 0) + count;
+      }
+      return counts;
+    },
+    recentActivity({ from = now() - 3 * 86_400_000, limit = 9 } = {}) {
+      const count = Math.max(0, Math.trunc(limit));
+      const messages = all<Payload>("SELECT payload FROM messages WHERE created>=? AND type<>'system' ORDER BY created DESC,seq DESC LIMIT ?",
+        from, count).map(({ payload }) => {
+          const m = parse<Message>(payload);
+          return { id: m.id, at: m.createdAt, title: (m.eventSummary ?? m.body).trim().split("\n")[0].slice(0, 180),
+            source: m.from, ...(m.topic ? { cardId: m.topic } : {}) };
+        });
+      const closed = core.closedCards(count).map(c => ({ id: `closed:${c.id}`, at: Date.parse(c.closedAt),
+        title: c.goal + " · 已结束", source: c.owner, cardId: c.id }));
+      return [...closed, ...messages].filter(item => item.at >= from).sort((a, b) => b.at - a.at).slice(0, count);
+    },
+    pendingDigest() {
+      const list = get<{ card: string }>(`SELECT card FROM topics WHERE key='待看'
+        AND json_extract(card,'$.owner')=? AND json_extract(card,'$.closed')=0 ORDER BY seq DESC LIMIT 1`, attention);
+      const lines = list ? parse<Card>(list.card).known.split(/\r?\n/).map(line => line.replace(/^\s*(?:[-*•]\s+|\d+[.、]\s*)?/, "").trim())
+        .filter(line => line && !/^(?:暂无|无)[。！!]*$/.test(line)) : [];
+      return [
+        ...lines.map((title, index) => ({ id: `list-${index}`, title, source: attention, refs: [] })),
+        ...all<Payload>("SELECT m.payload FROM inbox i JOIN messages m USING(seq) WHERE i.agent=? AND i.state='digest' ORDER BY i.seq", attention)
+          .map(({ payload }) => {
+            const m = parse<Message>(payload);
+            return { id: m.id, title: m.eventSummary ?? m.body, source: m.from, refs: m.refs };
+          }),
+      ];
     },
     reminders() {
       return all<{ seq: number; due: number; note: string | null }>("SELECT seq,due,note FROM watches WHERE due>? ORDER BY due,seq", now())
@@ -775,7 +845,12 @@ export function createCore(o: CoreOptions): Core {
             if (from === attention && (c.commitment || attentionInput || cause?.attentionItem) && !refs.length) {
               refuse("notify_refs", "请在 refs 填这件事的来源编号或相关现状卡编号。");
             }
-            const cap = l.dailyNotifyCap;
+            const preferences = o.notificationSettings?.();
+            const quiet = preferences?.quietHours;
+            if (!a.urgent && quiet?.enabled && isQuietHour(localClock.format(now()), quiet.start, quiet.end)) {
+              refuse("quiet_hours", "现在是免打扰时段，请把这件事留到晨报。");
+            }
+            const cap = normalizeDailyNotifyCap(preferences?.dailyNotifyCap ?? l.dailyNotifyCap);
             if (cap > 0 && !run(`INSERT INTO notify_quota(day,used) VALUES(?,1)
               ON CONFLICT(day) DO UPDATE SET used=used+1 WHERE used<?`, localDay.format(now()), cap).changes) {
               refuse("daily_notify_cap", "今天的主动提醒已到上限，请把这件事留到晨报。");
@@ -786,6 +861,7 @@ export function createCore(o: CoreOptions): Core {
         const parent = expectReply ? parentWork(from, c.id, replied) : null;
         if (c.closed && expectReply) {
           c.closed = false;
+          delete c.closedAt;
           reopened = true;
           c.version++;
           c.updatedAt = date(now());
@@ -934,10 +1010,13 @@ export function createCore(o: CoreOptions): Core {
         const realDue = a.deadline === undefined ? row.due : a.deadline === null ? now() + l.topicMaxAgeMs : deadline(a.deadline, now());
         if (a.deadline !== undefined) c.deadline = a.deadline === null ? null : date(realDue);
         const due = a.reviewAt === undefined ? realDue : deadline(a.reviewAt, now());
+        const previousUpdate = c.updatedAt;
         c.version++;
         c.updatedAt = date(now());
         const close = !c.closed && a.close === true;
         if (!c.closed) joinTopic(c, [from, c.owner]);
+        if (close) { c.closedAt = c.updatedAt; addActivity(Date.parse(c.closedAt)); }
+        else if (c.closed) c.closedAt ??= previousUpdate;
         c.closed ||= close;
         const limited = c.commitment && (a.deadline !== undefined || a.reviewAt !== undefined) && due > now() ? 0 : row.limited;
         run("UPDATE topics SET card=?,due=?,limited=?,progress=0 WHERE seq=?", JSON.stringify(c), due, limited, row.seq);
@@ -1561,6 +1640,7 @@ export function createCore(o: CoreOptions): Core {
   };
 
   function purge(before: number) {
+    run("DELETE FROM activity WHERE at<?", now() - 365 * 86_400_000);
     run("DELETE FROM notify_quota WHERE day<?", localDay.format(Math.min(before, now() - 86_400_000)));
     // Keep committed work available while a claimed item can still replay it.
     const replayFloors = `WITH claims(agent, first_claim) AS (

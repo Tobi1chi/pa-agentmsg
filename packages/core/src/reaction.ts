@@ -85,7 +85,11 @@ export function createReactionStore(sql: Store, timeZone: string, now: () => num
     UNION ALL SELECT id FROM surfacings WHERE im_key=? LIMIT 1`, key, key);
   return {
     record(s: Surfacing) {
-      if (s.imKey && byKey(s.imKey)) return;
+      const existing = s.imKey ? byKey(s.imKey) : undefined;
+      if (existing) {
+        if (s.callId) sql.run("INSERT OR IGNORE INTO surfacing_calls VALUES(?,?)", s.callId, existing.id);
+        return;
+      }
       const previous = sql.get<{ payload: string }>("SELECT payload FROM surfacings WHERE id=?", s.id);
       if (previous) {
         if (!s.imKey) return;
@@ -98,6 +102,7 @@ export function createReactionStore(sql: Store, timeZone: string, now: () => num
         sql.run("INSERT INTO surfacings(id,at,day,im_key,payload) VALUES(?,?,?,?,?)",
           s.id, s.at, day.format(s.at), s.imKey ?? null, JSON.stringify(s));
       }
+      if (s.callId) sql.run("INSERT OR IGNORE INTO surfacing_calls VALUES(?,?)", s.callId, s.id);
       if (s.imKey) sql.run("INSERT INTO surfacing_keys(im_key,surfacing) VALUES(?,?)", s.imKey, s.id);
     },
     recordReply(reply: SurfacingReply) {

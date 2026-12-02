@@ -6,7 +6,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
 import { installModelSelection, type Agent, type AgentHandle, type AgentSetup } from "@deepseek-ai/dsh-agent";
 import { SessionId } from "@deepseek-ai/dsh-session";
-import { AgentmsgError, createCore, messageFormat, normalizeDailyNotifyCap, type AgentCard, type Core, type ImSendArgs, type ImSendResult, type Limits, type MessageFormat } from "@pa-agentmsg/core";
+import { AgentmsgError, createCore, messageFormat, normalizeDailyNotifyCap, type AgentCard, type Core, type ImSendArgs, type ImSendResult, type Limits, type MessageFormat, type QuietHours } from "@pa-agentmsg/core";
 import { createContextManager, history, type ContextOptions } from "./context.ts";
 import { contextSources, type ContextSource } from "./compaction.ts";
 import { answeredByImSend, delegatedTool, isOurs, ownerId, preStep, steerOwner, steerWithAttachments, stripWakeTokens, textOf, turnSettlements, unansweredToolStep, wake, type PaImGateway } from "./host.ts";
@@ -26,16 +26,26 @@ export interface Config extends MessageFormat {
   quietKinds?: string[];
   delegateTools?: string[];
   limits?: Partial<Limits>;
+  quietHours?: QuietHours;
+  roleModels?: Record<string, string>;
   context?: ContextOptions;
 }
+type LiveValue<T> = T | { get(): T | undefined };
+const value = <T>(field: LiveValue<T> | undefined): T | undefined =>
+  typeof field === "object" && field !== null && "get" in field && typeof field.get === "function" ? field.get() : field as T | undefined;
+const time = () => Schema.string().pattern(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
 const defaultAgents: AgentConfig[] = [{ id: "main", name: "主PA", session: "pa-main", main: true }];
 const defaultDelegateTools = ["subagent", "subagent_fork", "send_message"];
 const nonnegative = () => Schema.number().min(0);
 const positive = () => Schema.natural().min(1);
-export const Config: Schema<Config> = Schema.object({
+export const Config = Schema.object({
   dataDir: Schema.string(),
   cwd: Schema.string(),
   timeZone: Schema.string(),
+  roleModels: Schema.dict(Schema.string()).default({}).volatile(),
+  quietHours: Schema.object({
+    enabled: Schema.boolean().default(false), start: time().default("23:30"), end: time().default("07:30"),
+  }).default({ enabled: false, start: "23:30", end: "07:30" }).volatile(),
   quietKinds: Schema.array(Schema.string()).default(["voice.ended"]),
   kinds: Schema.dict(Schema.union([Schema.object({
     wake: Schema.boolean(), wakeOwner: Schema.boolean(), expectReply: Schema.boolean(), hint: Schema.string(),
@@ -57,7 +67,7 @@ export const Config: Schema<Config> = Schema.object({
     topicMaxMessages: positive(), topicMaxAgeMs: nonnegative(), noProgressMessages: positive(),
     maxAttempts: positive(), retryBackoffMs: Schema.array(nonnegative()).default([5000, 30_000, 120_000]),
     userRetryMs: Schema.array(nonnegative()).default([5000, 30_000, 120_000, 600_000]),
-    sendDedupMs: nonnegative(), dailyNotifyCap: Schema.transform(Schema.any(), normalizeDailyNotifyCap).default(5),
+    sendDedupMs: nonnegative(), dailyNotifyCap: Schema.transform(Schema.any(), normalizeDailyNotifyCap).default(5).volatile(),
     cancelQuietMs: nonnegative(), keepDoneMs: nonnegative(),
   }),
   context: Schema.object({
@@ -67,8 +77,9 @@ export const Config: Schema<Config> = Schema.object({
   }),
 });
 
-export type PaAgentmsg = Pick<Core, "publish" | "userMessage" | "userAction" | "setUserRecipient" | "openCards" | "reminders" | "attentionRules" | "publishWeeklyStats" | "onChange"> & {
+export type PaAgentmsg = Pick<Core, "publish" | "userMessage" | "userAction" | "setUserRecipient" | "openCards" | "closedCards" | "cardDetail" | "activityCounts" | "recentActivity" | "pendingDigest" | "surfacingForCall" | "reminders" | "attentionRules" | "publishWeeklyStats" | "onChange"> & {
   imSend(m: ImSendArgs & { session: string }): ImSendResult | { error: string };
+  modelRoles(): { id: string; name: string; main?: boolean; defaultModel?: string }[];
   mountDreamSurfacing(scope: Context, date: string): void;
 };
 declare module "@deepseek-ai/cordis" {
@@ -124,7 +135,12 @@ export function imSender(core: Pick<Core, "imSend">, main: string, sessionId: st
   };
 }
 
-export function apply(ctx: Context, config: Config = {}): void {
+type RuntimeConfig = Omit<Config, "limits" | "roleModels" | "quietHours"> & {
+  limits?: Omit<Partial<Limits>, "dailyNotifyCap"> & { dailyNotifyCap?: LiveValue<number> };
+  quietHours?: LiveValue<QuietHours>;
+  roleModels?: LiveValue<Record<string, string>>;
+};
+export function apply(ctx: Context, config: RuntimeConfig = {}): void {
   const format = messageFormat(config);
   const delegateTools = new Set(config.delegateTools ?? defaultDelegateTools);
   const logger = ctx.logger(name);
@@ -146,7 +162,19 @@ export function apply(ctx: Context, config: Config = {}): void {
   const imGateway = () => !!ctx.get("paImGateway");
   const timeZone = config.timeZone || config.context?.timeZone || process.env.TZ || "Asia/Shanghai";
   const settlements = turnSettlements();
-  const levels = Object.fromEntries(Object.entries(config.limits ?? {}).filter(([, v]) => v != null));
+  const { dailyNotifyCap, ...staticLimits } = config.limits ?? {};
+  const levels = Object.fromEntries(Object.entries(staticLimits).filter(([, v]) => v != null));
+  const selected = (c: AgentConfig) => {
+    const key = value(config.roleModels)?.[c.id];
+    const separator = key?.indexOf("/") ?? -1;
+    if (key && separator > 0) return { provider: key.slice(0, separator), model: key.slice(separator + 1) };
+    const fallback = ctx.agentDefaultModel.currentSelection();
+    return c.provider || c.model ? { provider: c.provider || fallback.provider, model: c.model || fallback.model } : fallback;
+  };
+  ctx.inject(["settings"], child => {
+    const settings = Reflect.get(child, "settings") as { configure(options: { auto: boolean }, owner: Context["fiber"]): () => void };
+    child.effect(() => settings.configure({ auto: false }, ctx.fiber));
+  });
   const identify = (agent: Agent) => byAgent.get(agent);
   const live = (id: string) => {
     const state = byId.get(id);
@@ -154,6 +182,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   };
   const core = createCore({
     dbPath, agents: configs, limits: levels, timeZone, quietKinds: config.quietKinds, imGateway,
+    notificationSettings: () => ({ dailyNotifyCap: value(dailyNotifyCap), quietHours: value(config.quietHours) }),
     kinds: config.kinds, statuses: config.statuses, fields: config.fields, prompt: config.prompt,
     transport: {
       status(id) {
@@ -240,12 +269,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     let agent = ctx.agents.get(session);
     let handle: AgentHandle | undefined;
     if (!agent) {
-      const fallback = ctx.agentDefaultModel.currentSelection();
-      const agentOptions = c.provider || c.model
-        ? { provider: c.provider || fallback.provider, model: c.model || fallback.model }
-        : fallback;
+      const agentOptions = selected(c);
       const setup: AgentSetup = (scope, a) => {
-        if (c.model || c.provider || !a.session.requestHeader()) a.model.select(agentOptions);
+        if (value(config.roleModels)?.[c.id] || c.model || c.provider || !a.session.requestHeader()) a.model.select(agentOptions);
         installModelSelection(scope);
         if (Array.isArray(c.tools)) scope.tools.restrict({ allow: c.tools });
       };
@@ -258,6 +284,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       agent = handle.agent;
     }
     if (abort.signal.aborted) { await handle?.dispose(); return; }
+    if (value(config.roleModels)?.[c.id]) agent.model.select(selected(c));
     const source: ContextSource = { openCards: () => core.openCardsText(c.id) };
     const persona = agent.ctx.systemPrompt.section({ name, order: 25, interpolate: false, text: () => promptFor(c, configs, config.prompt, imGateway()) });
     const remember = c.id === main ? agent.ctx.systemPrompt.section({
@@ -335,13 +362,28 @@ export function apply(ctx: Context, config: Config = {}): void {
     userAction: core.userAction,
     setUserRecipient: core.setUserRecipient,
     imSend: imSender(core, main, sessionFor.get(main)!, installSurfacingCapture(ctx, core, sessionFor.get(main)!)),
+    modelRoles: () => configs.map(({ id, name, main, provider, model }) => ({
+      id, name, main, defaultModel: provider && model ? provider + "/" + model : undefined,
+    })),
     openCards: core.openCards,
+    closedCards: core.closedCards,
+    cardDetail: core.cardDetail,
+    activityCounts: core.activityCounts,
+    recentActivity: core.recentActivity,
+    pendingDigest: core.pendingDigest,
+    surfacingForCall: core.surfacingForCall,
     reminders: core.reminders,
     attentionRules: core.attentionRules,
     publishWeeklyStats: core.publishWeeklyStats,
     mountDreamSurfacing: (scope, date) => mountDreamSurfacing(scope, core, date),
     onChange: core.onChange,
   } satisfies PaAgentmsg);
+  let roleModels = { ...value(config.roleModels) };
+  ctx.on("loader/volatile-update" as never, () => {
+    const next = value(config.roleModels) ?? {};
+    for (const c of configs) if (next[c.id] !== roleModels[c.id]) live(c.id)?.agent.model.select(selected(c));
+    roleModels = { ...next };
+  });
   registerTools(ctx, core, identify, timeZone, format);
   registerRecentSurfacings(ctx, core, identify);
   const markEmpty = (agent: Agent) => {

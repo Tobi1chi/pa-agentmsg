@@ -319,7 +319,7 @@ function registeredTools(core: Core, format?: ReturnType<typeof messageFormat>) 
 
 test("daily notify cap config accepts raw environment values and keeps zero unlimited", () => {
   for (const [value, expected] of [["", 5], [" \t", 5], ["invalid", 5], [undefined, 5], ["0", 0], ["7", 7]]) {
-    assert.equal(Config({ limits: { dailyNotifyCap: value } } as never).limits?.dailyNotifyCap, expected);
+    assert.equal(Config({ limits: { dailyNotifyCap: value } } as never).limits?.dailyNotifyCap.get(), expected);
   }
 });
 

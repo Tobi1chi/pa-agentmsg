@@ -16,7 +16,7 @@ export function openStore(path: string) {
   }
   tx(() => {
     const version = db.prepare("PRAGMA user_version").get()?.user_version;
-    if (typeof version !== "number" || version < 0 || version > 7) throw new Error(`不支持的收件箱数据库版本：${version}`);
+    if (typeof version !== "number" || version < 0 || version > 8) throw new Error(`不支持的收件箱数据库版本：${version}`);
     if (version === 0) db.exec(`
       CREATE TABLE topics (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, card TEXT NOT NULL,
@@ -133,7 +133,13 @@ export function openStore(path: string) {
         through TEXT PRIMARY KEY, body TEXT NOT NULL, presented INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS reaction_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-      PRAGMA user_version=7;
+      PRAGMA user_version=8;
+    `);
+    if (version < 8) db.exec(`
+      CREATE TABLE IF NOT EXISTS activity (at INTEGER PRIMARY KEY, count INTEGER NOT NULL);
+      INSERT OR IGNORE INTO activity(at,count) SELECT created,count(*) FROM messages
+        WHERE type<>'system' GROUP BY created;
+      CREATE TABLE IF NOT EXISTS surfacing_calls (call_id TEXT PRIMARY KEY, surfacing TEXT NOT NULL REFERENCES surfacings(id) ON DELETE CASCADE);
     `);
   });
   const statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();

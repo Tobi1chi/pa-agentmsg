@@ -99,12 +99,18 @@ prompt: |
 | `setUserRecipient(recipient)` | 注册 `async deliver(message)`，返回取消注册的函数。可设 `id`、`priority` 和 `relayChannels`（通道数组或 `"all"`）。 |
 | `imSend(message)` | 网关发 IM 前调用。传主 PA 的 `session` 和 `text`，可加 `options`、`topic`。返回 `{ key, buttons?, topic?, duplicate }` 或 `{ error }`。总线登记消息和按钮，网关负责发送和重试。 |
 | `openCards()` | 返回所有助理的开放话题，按最近更新排序。字段为 `id, goal, status, owner, next, waiting, deadline, updatedAt`，其中 `owner` 是显示名。 |
+| `closedCards(limit)`、`cardDetail(id)` | 最近结束的卡及 `closedAt`。详情还含 `known`、消息经过和去重后的来源引用。 |
+| `surfacingForCall(callId)` | 成功发出的主动消息所对应的 `cause`、`reason` 和 `causeMessageId`。 |
+| `activityCounts({ from, to, timeZone })`、`recentActivity({ from, limit })` | 按本地日累计消息活动，并列出最近的消息摘要。升级时从仍在存档的消息补齐活动计数。 |
+| `pendingDigest()`、`modelRoles()` | 晨报待看卡与待补收的条目，以及设置页上的角色模型信息。 |
 | `reminders()` | 返回所有助理尚未到期的定时提醒，按时间升序。字段为 `id, at, note`，其中 `at` 是 ISO 时间。 |
 | `onChange(cb)` | 订阅开放话题和定时提醒的变更，短时间内的多次变更合并为一次回调。返回取消订阅的函数。 |
 
 收件方用 `message.key` 去重。消息还可带 `topic`、`preferChannel`、`inReplyTo`、`buttons` 和 `attachments`。送达后返回 `{ delivered: true }`。已写入自己的待发队列时返回 `{ delivered: false, reason: "queued" }`，后续由收件方负责送达。其他失败会换通道或稍后再试。
 
 附件带 `kind`、`path` 和 `mime`，可加 `name`、`transcript`。按钮带 `id`、`label`，可加 `style`。
+
+`roleModels` 按角色 ID 保存 `provider/model`。`quietHours` 保存 `enabled`、`start`、`end`，时段按插件时区计算。`limits.dailyNotifyCap` 在网页「主动找你」中对应少、适中、多（每天 2、5、10 次）。免打扰时段暂停通用主动提醒，紧急通知和用户指定的提醒照常处理。
 
 ## 网关模式
 

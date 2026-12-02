@@ -34,9 +34,10 @@ export interface CoreOptions extends MessageFormat {
   dbPath: string;               // ":memory:" allowed
   agents: AgentCard[];          // exactly one main
   transport: Transport;
-  limits?: Partial<Limits>;
+  limits?: Omit<Partial<Limits>, "dailyNotifyCap"> & { dailyNotifyCap?: number | { get(): number } };
   now?: () => number;
   timeZone?: string;              // display and notification quota timezone, default Asia/Shanghai
+  notificationSettings?: () => { dailyNotifyCap?: number; quietHours?: QuietHours };
   quietKinds?: string[];          // event-kind globs, default ["voice.ended"]
   imGateway?: () => boolean;
   /** External text filter (pa-policy). Awaited before an event/message with trust "external" is stored. Failure -> store original. */
@@ -51,6 +52,12 @@ export interface Core {
   userAction(a: InboundAction): Promise<Ack>;
   setUserRecipient(r: UserRecipient): () => void;     // several allowed
   openCards(): OpenCard[];
+  closedCards(limit?: number): ClosedCard[];
+  cardDetail(id: string): CardDetail | null;
+  activityCounts(range: { from: string; to: string; timeZone?: string }): Record<string, number>;
+  recentActivity(options?: { from?: number; limit?: number }): ActivityItem[];
+  pendingDigest(): DigestItem[];
+  surfacingForCall(callId: string): Surfacing | undefined;
   reminders(): Reminder[];
   attentionRules(): string | undefined;
   publishWeeklyStats(date: string): void;
@@ -129,6 +136,7 @@ export interface Surfacing {
   cardIds: string[];
   refs: string[];
   imKey?: string;
+  callId?: string;
   outcome?: SurfacingOutcome;
   evidence?: { note: string; ref: string };
 }
@@ -146,8 +154,14 @@ export interface RaiseArgs { kind?: string; reason: string; need?: string; done?
 export interface OpenTopicArgs { goal: string; with?: string[]; owner?: string; key?: string; known?: string; next?: string; waiting?: string; deadline?: string; force?: boolean; commitment?: boolean; cause?: string }
 export interface OpenTopicResult { topic: string; existing: boolean; card: Card; unnotified?: true }
 export interface ReadTopicArgs { topic?: string; after?: string; limit?: number }   // no topic -> list open topics of this agent
-export interface Card { id: string; goal: string; status: string; owner: string; known: string; next: string; waiting: string; deadline: string | null; version: number; closed: boolean; participants: string[]; updatedAt: string; commitment?: true }
+export interface Card { id: string; goal: string; status: string; owner: string; known: string; next: string; waiting: string; deadline: string | null; version: number; closed: boolean; closedAt?: string; participants: string[]; updatedAt: string; commitment?: true }
 export type OpenCard = Pick<Card, "id" | "goal" | "status" | "owner" | "next" | "waiting" | "deadline" | "updatedAt">;
+export type ClosedCard = OpenCard & { closed: true; closedAt: string };
+export type CardMessage = Pick<Message, "id" | "from" | "body" | "createdAt" | "refs"> & { summary?: string };
+export type CardDetail = Card & { history: CardMessage[]; refs: string[] };
+export interface ActivityItem { id: string; at: number; title: string; source: string; cardId?: string }
+export interface DigestItem { id: string; title: string; source: string; refs: string[] }
+export interface QuietHours { enabled: boolean; start: string; end: string }
 export interface Reminder { id: string; at: string; note: string }
 export interface UpdateCardArgs { topic: string; version: number; goal?: string; status?: string; owner?: string; known?: string; next?: string; waiting?: string; deadline?: string | null; reviewAt?: string; commitment?: boolean; close?: boolean; cause?: string }
 export interface WatchArgs { event?: string; topic?: string; at?: string; note?: string; cancel?: string; cause?: string }  // none -> list mine

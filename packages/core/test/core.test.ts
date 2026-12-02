@@ -1973,7 +1973,7 @@ test("a v3 database upgrades with readable messages, preserved request states an
   assert.equal(upgraded.request(old.id)?.state, "accepted");
   assert.equal(upgraded.message(upgraded.raise("b", { reason: "缺资料" }).id)?.replyTo, old.id);
   using db = new DatabaseSync(dbPath, { readOnly: true });
-  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 7);
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 8);
   assert.equal(db.prepare("SELECT parent FROM requests").get()?.parent, null);
 });
 
@@ -2631,4 +2631,63 @@ test("today notifications merge changes, isolate subscribers, and stop at unsubs
   await core.close();
   step();
   assert.equal(throwing, 6);
+});
+
+test("closed cards, related refs, local activity and digest are available from the read service", async t => {
+  const { core, advance } = setup(t, { agents: [...agents, { id: "info", name: "信息" }] });
+  const { topic } = core.openTopic("a", { goal: "确认报名", known: "待审核" });
+  await core.publish(event({ topic }));
+  const history = core.cardDetail(topic)!;
+  assert.equal(history.known, "待审核");
+  assert.ok(history.history.some(m => m.from === "pa-mail" && m.body === "新邮件" && m.createdAt === baseTime));
+  assert.deepEqual(history.refs, ["mail:881"]);
+  assert.deepEqual(core.activityCounts({ from: "2026-11-28", to: "2026-11-29", timeZone: "America/Los_Angeles" }), { "2026-11-28": 1 });
+  assert.equal(core.recentActivity({ limit: 1 })[0]?.cardId, topic);
+
+  await advance(1000);
+  const changed = core.updateCard("a", { topic, version: core.card(topic)!.version, close: true });
+  const closedAt = new Date(baseTime + 1000).toISOString();
+  await advance(1000);
+  core.updateCard("a", { topic, version: changed.version, known: "已归档" });
+  assert.deepEqual(core.closedCards(1).map(c => [c.id, c.closedAt]), [[topic, closedAt]]);
+  assert.equal(core.cardDetail(topic)?.closedAt, closedAt);
+  assert.equal(core.recentActivity({ limit: 1 })[0]?.title, "确认报名 · 已结束");
+  core.send("a", { topic, to: "b", body: "请再核实一次", type: "request" });
+  assert.deepEqual(core.closedCards(), []);
+  assert.equal(core.cardDetail(topic)?.closedAt, undefined);
+
+  const list = core.openTopic("info", { goal: "待看清单", key: "待看", known: "- 周五续费\n- 新的活动回执" });
+  assert.deepEqual(core.pendingDigest().map(item => item.title), ["周五续费", "新的活动回执"]);
+  core.updateCard("info", { topic: list.topic, version: list.card.version, known: "无" });
+  assert.deepEqual(core.pendingDigest(), []);
+});
+
+test("notification settings apply to new notifications without replacing the core", t => {
+  let limit = 1;
+  let enabled = true;
+  const { core } = setup(t, { notificationSettings: () => ({
+    dailyNotifyCap: limit, quietHours: { enabled, start: "23:00", end: "08:01" },
+  }) });
+  const { topic } = core.openTopic("b", { goal: "转告一件事" });
+  const notify = (body: string, urgent = false) => core.send("b", { topic, to: "a", type: "notify", body, urgent });
+  assert.throws(() => notify("普通通知"), code("quiet_hours"));
+  notify("紧急通知", true);
+  enabled = false;
+  assert.throws(() => notify("新的通知"), code("daily_notify_cap"));
+  limit = 2;
+  notify("新的通知");
+});
+
+test("surfacing metadata is indexed for every successful tool call in one cause", t => {
+  const { core } = setup(t);
+  const common = { id: "s-1", at: baseTime, text: "请看回执", reason: "主办方回复", cause: "notify" as const,
+    causeMessageId: "m-25", cardIds: ["T-1"], refs: ["mail:305"] };
+  core.recordSurfacing({ ...common, imKey: "m-40", callId: "call-a" });
+  core.recordSurfacing({ ...common, imKey: "m-41", callId: "call-b" });
+  core.recordSurfacing({ ...common, imKey: "m-41", callId: "call-retry" });
+  for (const call of ["call-a", "call-b", "call-retry"]) {
+    const cause = core.surfacingForCall(call);
+    assert.deepEqual([cause?.callId, cause?.cause, cause?.reason, cause?.causeMessageId], [call, "notify", "主办方回复", "m-25"]);
+  }
+  assert.equal(core.surfacingForCall("unrelated"), undefined);
 });

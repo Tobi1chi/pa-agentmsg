@@ -50,7 +50,7 @@ export function installSurfacingCapture(ctx: Context, core: Pick<Core, "recordSu
     const result = await active.run(candidates, next);
     if (!result.isError) {
       for (const record of candidates) {
-        try { core.recordSurfacing(record); }
+        try { core.recordSurfacing({ ...record, callId: exec.callId }); }
         catch { ctx.logger("pa-agentmsg").warn("主动消息已发出，但反应记录未能保存。"); }
       }
     }

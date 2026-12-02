@@ -9,7 +9,9 @@
   },
   "main": "./src/plugin.ts",
   "exports": {
-    ".": "./src/plugin.ts"
+    ".": "./src/plugin.ts",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
   },
   "bin": {
     "pa-agentmsg": "./bin/pa-agentmsg.ts"
@@ -17,6 +19,13 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@pa-ui/dsh",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
     }
   },
   "dependencies": {
