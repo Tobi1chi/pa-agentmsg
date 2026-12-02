@@ -764,7 +764,7 @@ export function createCore(o: CoreOptions): Core {
           .flatMap(match => [...(aliases.get(match[1].toLowerCase()) ?? [])]));
         mentions.delete(from);
         const notifiesMain = from !== main && type === "notify" && (to === main || mentions.has(main)
-          || (!to && c.participants.includes(main)) || (!orphan && kind?.wakeOwner && c.owner === main));
+          || !to || (!orphan && kind?.wakeOwner && c.owner === main));
         let proactive = false;
         if (notifiesMain) {
           const asked = (target?.from === main && (unfinished(target) || target.state === "timeout"))
@@ -792,7 +792,7 @@ export function createCore(o: CoreOptions): Core {
           run("UPDATE topics SET card=? WHERE seq=?", JSON.stringify(c), row.seq);
           notes.push(`${c.id} 已重新打开。`);
         }
-        if (!c.closed) joinTopic(c, [from, ...(to ? [to] : []), ...(to === "user" ? [main] : []), ...mentions]);
+        if (!c.closed) joinTopic(c, [from, ...(to ? [to] : []), ...(to === "user" || notifiesMain ? [main] : []), ...mentions]);
         const due = parsed ?? (expectReply ? now() + l.requestTimeoutMs : null);
         const m = insert({
           topic: c.id, from, to, type, body, refs: a.refs ?? [], replyTo: a.reply_to ?? null,
@@ -824,7 +824,7 @@ export function createCore(o: CoreOptions): Core {
         }
         if (!orphan && kind?.wakeOwner && c.owner !== from) enqueue(m, c.owner, true);
         for (const agent of mentions) enqueue(m, agent, true);
-        // A notify meant for the user always wakes main, even when the sender left `to` empty.
+        // A notify is for the user, so it always reaches main, even with no `to` on a card main never joined.
         if (notifiesMain) enqueue(m, main, true);
         if (notifiesMain) recordAttentionAction(attentionInput);
         if (!c.closed) recordActivity(c, true);

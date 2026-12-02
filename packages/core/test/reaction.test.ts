@@ -158,6 +158,23 @@ test("a notify to the topic without a recipient still wakes main and is recorded
   assert.deepEqual(core.recentSurfacings().map(x => [x.cause, x.causeMessageId]), [["notify", notice.id]]);
 });
 
+test("a notify on a card info opened alone still reaches main", async t => {
+  const { core, take, done, sendEvent, wakes } = setup(t);
+  await sendEvent({ id: "test-mail", kind: "sense.mail.new", source: "pa-sense:mail", trust: "external", refs: ["mail:310"] });
+  take("info", 1);
+  const { topic } = core.openTopic("info", { goal: "用户发来测试邮件，要求看到就提醒" });
+  wakes.length = 0;
+  const notice = core.send("info", { topic, type: "notify", body: "用户的测试邮件到了，请转告", reason: "用户要求看到就提醒", refs: ["mail:310"] });
+  done("info", 1);
+  await core.tick();
+  assert.ok(wakes.includes("main"));
+  const held = take("main", 1)?.messageIds ?? [];
+  assert.ok(held.includes(notice.id));
+  core.imSend("main", { topic, text: "测试邮件收到啦。" });
+  done("main", 1);
+  assert.deepEqual(core.recentSurfacings().map(x => [x.cause, x.causeMessageId]), [["notify", notice.id]]);
+});
+
 test("weekly stats use complete local days, count neutral separately and present a durable one-time section", async t => {
   using dir = mkdtempDisposableSync(join(tmpdir(), "pa-reactions-"));
   const dbPath = join(dir.path, "agentmsg.db");
