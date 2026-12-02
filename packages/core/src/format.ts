@@ -17,7 +17,10 @@ function merge<T extends object>(defaults: Record<string, T>, overrides: Record<
 export function messageFormat(config: MessageFormat) {
   const reserved = Object.keys(config.kinds ?? {}).find(key => internalTypes.has(formatName(key)));
   if (reserved) throw new Error(`消息类型「${reserved}」是系统保留名称。`);
-  const fields = new Map(Object.entries(config.fields ?? {}).map(([key, hint]) => [formatName(key), hint]));
+  const fields = new Map([
+    ["reason", "主动通知的理由"], ["channel", "建议的告知方式"],
+    ...Object.entries(config.fields ?? {}).map(([key, hint]): [string, string] => [formatName(key), hint]),
+  ]);
   const conflict = [...fields.keys()].find(key => sendParams.has(key));
   if (conflict) throw new Error(`消息字段「${conflict}」与 send 参数冲突。`);
   return {

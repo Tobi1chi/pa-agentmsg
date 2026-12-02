@@ -11,3 +11,4 @@ dist/
 
 .smoke-*/
 .test-*/
+tsconfig.tsbuildinfo

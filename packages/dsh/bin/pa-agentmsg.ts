@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import type { ExternalEvent } from "@pa-agentmsg/core";
+import { printWeeklyStats, readWeeklyStats, type ExternalEvent } from "@pa-agentmsg/core";
 import { defaultDataDir, writeSpool } from "../src/spool.ts";
 
 export function dreamOutcome(line: string, code: number): { succeeded: boolean; digest?: string | string[] } {
@@ -80,12 +80,17 @@ export async function main(argv: string[]): Promise<number> {
     else throw new Error(`不认识参数 ${arg}。`);
   }
   if (op === "status" && i === rest.length) { status(dataDir); return 0; }
+  if (op === "stats" && i === rest.length) {
+    const path = join(dataDir, "agentmsg.db");
+    console.log(existsSync(path) ? printWeeklyStats(readWeeklyStats(path), "【最近 7 个完整本地日】") : "收件箱还没创建。");
+    return 0;
+  }
   if (op === "publish" && input && i === rest.length) {
     writeSpool(dataDir, JSON.parse(readFileSync(input === "-" ? 0 : input, "utf8")) as ExternalEvent);
     return 0;
   }
   if (op === "run" && kind === "dream" && rest[i + 1]) return runDream(dataDir, rest[i + 1], rest.slice(i + 2));
-  throw new Error("用法：pa-agentmsg status [--data-dir DIR] | publish FILE | run --kind dream [--data-dir DIR] -- CMD [ARGS...]");
+  throw new Error("用法：pa-agentmsg status 或 stats [--data-dir DIR] | publish FILE | run --kind dream [--data-dir DIR] -- CMD [ARGS...]");
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { process.exitCode = await main(process.argv.slice(2)); }

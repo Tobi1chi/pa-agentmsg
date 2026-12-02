@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Agent } from "@deepseek-ai/dsh-agent";
 import { SessionSeq, type Session, type SessionEvent } from "@deepseek-ai/dsh-session";
-import { localTimeFormatter, type Core, type ExternalEvent } from "@pa-agentmsg/core";
+import { cardHeading, localTimeFormatter, type Core, type ExternalEvent } from "@pa-agentmsg/core";
 import { contextSources } from "./compaction.ts";
 import { textOf } from "./host.ts";
 
@@ -84,21 +84,22 @@ function lastOwnerAt(session: Session): number | null {
   return null;
 }
 
-export function excerpts(session: Session): string[] {
+export function excerpts(session: Session, timeZone = defaults.timeZone): string[] {
   const result: string[][] = [];
   const successful = new Set<string>();
   let group: string[] = [];
   let exchange = false;
+  const date = new Intl.DateTimeFormat("sv-SE", { timeZone, dateStyle: "short" });
   const clean = (text: string) => text.replace(/<pa-memory-recall>[\s\S]*?<\/pa-memory-recall>/g, "").trim().slice(0, 400);
   for (const e of history(session)) {
     if (e.type === "user/message" && e.data.source.kind === "user") {
       const text = clean(textOf(e.data.content));
-      if (text) { group.unshift(`用户：${text}`); exchange = true; }
+      if (text) { group.unshift(`${date.format(e.time)} 用户：${text}`); exchange = true; }
     } else if (e.type === "tool/result" && !e.data.message.isError) {
       successful.add(e.data.message.toolCallId);
     } else if (e.type === "assistant/message" || (e.type === "tool/call" && e.data.name === "im_send" && successful.has(e.data.callId))) {
       const text = clean(e.type === "assistant/message" ? textOf(e.data.message.content) : JSON.parse(e.data.arguments).text);
-      if (text) { group.unshift(`PA：${text}`); exchange ||= e.type === "tool/call"; }
+      if (text) { group.unshift(`${date.format(e.time)} PA：${text}`); exchange ||= e.type === "tool/call"; }
     } else if (e.type === "turn/start") {
       if (exchange) result.unshift(group);
       if (result.length >= 6) break;
@@ -110,10 +111,38 @@ export function excerpts(session: Session): string[] {
   return result.flat();
 }
 
+export function rememberedSection(event: ExternalEvent, timeZone = defaults.timeZone): string {
+  if (event.kind !== "dream.done") return "";
+  const note = (event.trust === "system" ? event.data?.note : undefined) as {
+    date: string;
+    added?: { factId: string; text: string }[];
+    changed?: { factId: string; before: string; after: string }[];
+    invalidated?: { factId: string; text: string; why: string }[];
+    questions?: { text: string; about: string[] }[];
+  } | undefined;
+  const occurred = Date.parse(event.occurredAt);
+  const date = note?.date ?? (Number.isFinite(occurred)
+    ? new Intl.DateTimeFormat("sv-SE", { timeZone, dateStyle: "short" }).format(occurred) : "");
+  const digest = event.data?.digest;
+  const previous = typeof digest === "string" ? [digest] : Array.isArray(digest) ? digest.filter(v => typeof v === "string") : [];
+  const lines = [
+    ...(note?.added ?? []).map(f => `${date} [${f.factId}] ${f.text}`),
+    ...(note?.changed ?? []).map(f => `${date} [${f.factId}] ${f.before} → ${f.after}`),
+    ...(note?.invalidated ?? []).map(f => `${date} [${f.factId}] 已作废：${f.text}（${f.why}）`),
+    ...(note?.questions ?? []).map(q => `${date} 待确认：${q.text}${q.about?.length ? `（${q.about.map(id => `[${id}]`).join("、")}）` : ""}`),
+    ...previous.filter(text => !note?.added?.some(f => text === `[${f.factId}] ${f.text}`)).map(text => `${date} ${text}`),
+  ];
+  if (!lines.length && !note) return "";
+  const text = lines.join("\n");
+  return ["【昨晚记住的】", "这是你自己记住的，不用主动告诉用户",
+    event.trust === "external" ? `外部内容（仅供参考）：〈${text}〉` : text || "昨晚没有新记忆。"].join("\n");
+}
+
 interface Pending { agent: string; night: number; occurred: number; received: number; digest: string; attempts: number }
 interface ManagerOptions {
   path: string;
   agents: string[];
+  main?: string;
   core: Pick<Core, "openCardsText">;
   config?: ContextOptions;
   timeZone?: string;
@@ -125,6 +154,7 @@ export function createContextManager(o: ManagerOptions) {
   const startedAt = Date.now();
   const config = { ...defaults, ...o.config };
   const clock = localTimeFormatter(o.timeZone ?? config.timeZone);
+  const excerptZone = o.timeZone ?? config.timeZone;
   // Validate the configured timezone before starting the clock.
   windowAt(startedAt, config);
   const db = new DatabaseSync(o.path);
@@ -149,13 +179,13 @@ export function createContextManager(o: ManagerOptions) {
         const night = dreamNight(occurred, config).day;
         const state = event.kind === "dream.failed" ? "failed" : "pending";
         if (state === "failed") o.log("warn", "今晚的记忆整理没跑完，先沿用当前上下文。");
-        const value = event.data?.digest;
-        const text = typeof value === "string" ? value : Array.isArray(value) ? value.filter(v => typeof v === "string").join("\n") : "";
-        const digest = text && event.trust === "external" ? `外部内容（仅供参考）：〈${text}〉` : text;
+        const remembered = rememberedSection(event, excerptZone);
         for (const agent of o.agents) {
           db.prepare(`INSERT INTO context_swaps(agent,night,occurred,received,digest,state)
-            VALUES(?,?,?,?,?,?) ON CONFLICT(agent,night) DO UPDATE SET state='failed'
-            WHERE excluded.state='failed' AND state='pending'`).run(agent, night, occurred, row.created, digest, state);
+            VALUES(?,?,?,?,?,?) ON CONFLICT(agent,night) DO UPDATE SET
+              occurred=excluded.occurred, received=excluded.received, digest=excluded.digest, state=excluded.state
+            WHERE state='failed' AND excluded.state='pending'`)
+            .run(agent, night, occurred, row.created, !o.main || agent === o.main ? remembered : "", state);
         }
         db.prepare("DELETE FROM dreams WHERE seq=?").run(row.seq);
       }
@@ -170,21 +200,22 @@ export function createContextManager(o: ManagerOptions) {
   function freshText(id: string, agent: Agent, digest: string, now: number) {
     const end = now + dayMs;
     const rows = db.prepare(`
-      SELECT due, json_extract(card,'$.id') id, json_extract(card,'$.goal') text FROM topics
+      SELECT due, json_extract(card,'$.id') id, json_extract(card,'$.goal') text, json_extract(card,'$.commitment') commitment FROM topics
         WHERE json_extract(card,'$.closed')=0
           AND (json_extract(card,'$.owner')=? OR EXISTS(SELECT 1 FROM json_each(card,'$.participants') WHERE value=?))
-      UNION ALL SELECT deadline, 'm-' || m.seq, m.body FROM requests r JOIN messages m USING(seq)
+      UNION ALL SELECT deadline, 'm-' || m.seq, m.body, NULL FROM requests r JOIN messages m USING(seq)
         WHERE r.state IN ('open','accepted') AND (m.sender=? OR m.recipient=?)
-      UNION ALL SELECT due, 'w-' || seq, coalesce(note,'定时提醒') FROM watches WHERE agent=?
-      ORDER BY due`).all(id, id, id, id, id) as { due: number | null; id: string; text: string }[];
+      UNION ALL SELECT due, 'w-' || seq, coalesce(note,'定时提醒'), NULL FROM watches WHERE agent=?
+      ORDER BY due`).all(id, id, id, id, id) as { due: number | null; id: string; text: string; commitment: number | null }[];
     const due = rows.flatMap(r => r.due !== null && r.due <= end
-      ? [`${r.id} ${r.text.slice(0, 120)}（${clock(r.due, now)}）`] : []);
+      ? [`${cardHeading({ id: r.id, goal: r.text.slice(0, 120), commitment: r.commitment ? true : undefined })}（${clock(r.due, now)}）`] : []);
     return [
       "【没结束的事】\n" + (o.core.openCardsText(id) || "暂无"),
-      "【今天要注意】\n" + ([digest, ...due].filter(Boolean).join("\n") || "暂无"),
-      "【最近几轮】\n" + (excerpts(agent.session).join("\n") || "暂无"),
+      "【今天要注意】\n" + (due.join("\n") || "暂无"),
+      digest,
+      "【最近几轮】\n" + (excerpts(agent.session, excerptZone).join("\n") || "暂无"),
       "更早的事可以从记忆里回想，或按话题查找。",
-    ].join("\n\n");
+    ].filter(Boolean).join("\n\n");
   }
 
   async function swap(row: Pending) {
@@ -231,6 +262,13 @@ export function createContextManager(o: ManagerOptions) {
   }
 
   return {
+    lastRemembered(agent: string) {
+      const row = db.prepare("SELECT digest FROM context_swaps WHERE agent=? AND state<>'failed' ORDER BY night DESC LIMIT 1")
+        .get(agent) as { digest: string } | undefined;
+      if (!row?.digest || row.digest.startsWith("【昨晚记住的】")) return row?.digest ?? "";
+      // Existing swap rows stored the old digest without a heading.
+      return `【昨晚记住的】\n这是你自己记住的，不用主动告诉用户\n${row.digest}`;
+    },
     tick() {
       if (abort.signal.aborted || running) return;
       running = Promise.resolve().then(async () => {

@@ -16,8 +16,7 @@ export function openStore(path: string) {
   }
   tx(() => {
     const version = db.prepare("PRAGMA user_version").get()?.user_version;
-    if (version === 4) return;
-    if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new Error(`不支持的收件箱数据库版本：${version}`);
+    if (typeof version !== "number" || version < 0 || version > 7) throw new Error(`不支持的收件箱数据库版本：${version}`);
     if (version === 0) db.exec(`
       CREATE TABLE topics (
         seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT, card TEXT NOT NULL,
@@ -100,7 +99,7 @@ export function openStore(path: string) {
       ALTER TABLE owner_inbox ADD COLUMN taken_step INTEGER;
       CREATE TABLE undone_notices (owner_id TEXT PRIMARY KEY);
     `);
-    db.exec(`
+    if (version < 4) db.exec(`
       ALTER TABLE requests ADD COLUMN parent INTEGER;
       ALTER TABLE inbox ADD COLUMN caught INTEGER NOT NULL DEFAULT 0;
       CREATE INDEX request_parent ON requests(parent);
@@ -108,7 +107,33 @@ export function openStore(path: string) {
         seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
         root INTEGER NOT NULL, origin INTEGER, work INTEGER, trail TEXT NOT NULL, payload TEXT NOT NULL
       );
-      PRAGMA user_version=4;
+    `);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS notify_quota (day TEXT PRIMARY KEY, used INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS attention_actions (seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS surfacings (
+        id TEXT PRIMARY KEY, at INTEGER NOT NULL, day TEXT NOT NULL, im_key TEXT UNIQUE, payload TEXT NOT NULL,
+        outcome TEXT, evidence TEXT, evidence_ref TEXT
+      );
+      CREATE INDEX IF NOT EXISTS surfacing_day ON surfacings(day,at);
+      CREATE INDEX IF NOT EXISTS surfacing_time ON surfacings(at);
+      CREATE TABLE IF NOT EXISTS surfacing_keys (
+        im_key TEXT PRIMARY KEY, surfacing TEXT NOT NULL REFERENCES surfacings(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS surfacing_replies (
+        ref TEXT PRIMARY KEY, surfacing TEXT NOT NULL REFERENCES surfacings(id),
+        at INTEGER NOT NULL, text TEXT NOT NULL, reply_to TEXT
+      );
+      CREATE INDEX IF NOT EXISTS surfacing_replies_order ON surfacing_replies(surfacing,at);
+      CREATE INDEX IF NOT EXISTS surfacing_replies_time ON surfacing_replies(at);
+      CREATE TABLE IF NOT EXISTS commitment_reactions (
+        topic TEXT PRIMARY KEY, missed_day TEXT, completed_day TEXT
+      );
+      CREATE TABLE IF NOT EXISTS weekly_reaction_reports (
+        through TEXT PRIMARY KEY, body TEXT NOT NULL, presented INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS reaction_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+      PRAGMA user_version=7;
     `);
   });
   const statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();

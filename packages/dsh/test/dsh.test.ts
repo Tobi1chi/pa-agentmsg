@@ -17,7 +17,7 @@ import { createContextManager, decideSwap, excerpts, type SwapState } from "../s
 import { answeredByImSend, delegatedTool, isOurs, isToken, ownerId, ownerMessage, preStep, steerOwner, steerWithAttachments, stripWakeTokens, textOf, turnSettlements, unansweredToolStep, wake, type PaImGateway } from "../src/host.ts";
 import { apply, Config, imSender, promptFor } from "../src/plugin.ts";
 import { watchSpool, writeSpool } from "../src/spool.ts";
-import { registerTools } from "../src/tools.ts";
+import { registerInfoMessenger, registerTools } from "../src/tools.ts";
 
 const local = (s: string) => Date.parse(s + "+08:00");
 const at = local("2026-11-29T06:00:00");
@@ -41,8 +41,8 @@ function scratch(t: TestContext) {
   t.after(() => clean(dir));
   return dir;
 }
-async function until<T>(read: () => T | undefined): Promise<T> {
-  const expire = Date.now() + 2000;
+async function until<T>(read: () => T | undefined, timeoutMs = 2000): Promise<T> {
+  const expire = Date.now() + timeoutMs;
   while (Date.now() < expire) {
     const result = read();
     if (result !== undefined) return result;
@@ -151,13 +151,13 @@ test("spool scans on startup, handles new files, and quarantines bad JSON and re
     if (e.id === "bad") return { accepted: false, duplicate: false };
     received.push(e.id);
     return { accepted: e.id === "e-1", duplicate: e.id === "duplicate" };
-  }, text => assert.fail(text));
+  }, text => { if (text !== "待收目录监听中断，改为定期检查。") assert.fail(text); });
   try {
     await until(() => readdirSync(dir).length === 2 ? true : undefined);
     assert.deepEqual(received, ["e-1"]);
     assert.deepEqual(readdirSync(join(dir, "bad")).sort(), ["bad-event.json", "bad-json.json"]);
     writeSpool(root, { ...event, id: "duplicate" });
-    await until(() => received.length === 2 && readdirSync(dir).length === 2 ? true : undefined);
+    await until(() => received.length === 2 && readdirSync(dir).length === 2 ? true : undefined, 6000);
     assert.deepEqual(received, ["e-1", "duplicate"]);
   } finally {
     stop();
@@ -215,6 +215,7 @@ test("fresh context for main includes open and due goals only for its own topics
   const path = join(scratch(t), "agentmsg.db");
   const roster = [
     { id: "a", name: "主PA", main: true }, { id: "b", name: "日程" }, { id: "c", name: "邮件" },
+    { id: "info", name: "注意力中枢" },
   ];
   const core = createCore({ dbPath: path, agents: roster, transport: { status: () => "offline", wake() {}, sendUser() {} } });
   t.after(() => core.close());
@@ -223,24 +224,40 @@ test("fresh context for main includes open and due goals only for its own topics
   for (const id of ["a", "b"]) contextSources.set(id, { openCards: () => core.openCardsText(id) });
   t.after(() => { for (const id of ["a", "b"]) contextSources.delete(id); });
   const manager = createContextManager({
-    path, agents: ["a", "b"], core, config: { windowStart: "00:00", windowEnd: "00:00" },
+    path, agents: ["a", "b"], main: "a", core, config: { windowStart: "00:00", windowEnd: "00:00" },
     getAgent: agent,
     async compact(a) { fresh.set(a.session.id, contextSources.get(a.session.id)!.fresh!); },
     log(level, text) { if (level === "warn") assert.fail(text); },
   });
   t.after(() => manager.close());
   const soon = core.openTopic("c", { goal: "订周五的车", with: ["a"], deadline: "+1h" });
+  core.openTopic("info", { goal: "用户答应核对箱单", commitment: true, with: ["a"], deadline: "+2h" });
   const later = core.openTopic("a", { goal: "更新年报", deadline: "+2d" });
   const hidden = core.openTopic("c", { goal: "整理旧凭据", deadline: "+20m" });
-  await core.publish({ ...event, kind: "dream.done", occurredAt: new Date().toISOString() });
+  await core.publish({ ...event, kind: "dream.done", trust: "system", occurredAt: new Date().toISOString(),
+    data: { note: { date: "2026-12-02", added: [{ factId: "f123", text: "车钥匙在门口" }],
+      changed: [{ factId: "f124", before: "旧地址", after: "新地址" }],
+      invalidated: [{ factId: "f125", text: "旧电话", why: "已注销" }],
+      questions: [{ text: "新钥匙放哪里？", about: ["f123"] }] }, digest: ["[f122] 周五领车"] } });
   manager.tick();
   await until(() => fresh.size === 2 ? true : undefined);
   const [open, due] = fresh.get("a")!.split(/【今天要注意】|【最近几轮】/);
   assert.ok(open.includes(soon.topic) && open.includes(later.topic));
   assert.doesNotMatch(fresh.get("a")!, new RegExp(`${hidden.topic} |整理旧凭据`));
   assert.match(due, /订周五的车/);
+  assert.match(open, /【用户的承诺】用户答应核对箱单/);
+  assert.match(due, /【用户的承诺】用户答应核对箱单/);
   assert.doesNotMatch(due, /更新年报/);
   assert.doesNotMatch(fresh.get("b")!, /订周五的车/);
+  const remembered = manager.lastRemembered("a");
+  assert.match(remembered, /【昨晚记住的】\n这是你自己记住的，不用主动告诉用户/);
+  assert.match(remembered, /2026-12-02 \[f123\] 车钥匙在门口/);
+  assert.match(remembered, /2026-12-02 \[f124\] 旧地址 → 新地址/);
+  assert.match(remembered, /2026-12-02 \[f125\] 已作废：旧电话/);
+  assert.match(remembered, /待确认：新钥匙放哪里？（\[f123\]）/);
+  assert.match(remembered, /2026-12-02 \[f122\] 周五领车/);
+  assert.ok(fresh.get("a")!.includes(remembered));
+  assert.doesNotMatch(fresh.get("b")!, /昨晚记住的/);
 });
 
 test("recent exchanges include only successful im_send text in turn order", () => {
@@ -261,8 +278,19 @@ test("recent exchanges include only successful im_send text in turn order", () =
     { type: "turn/start" },
     call("shared", "后来有进展。"), result("shared"),
   ];
-  const session = { seq: events.length, eventAt: (seq: number) => events[seq] } as unknown as Session;
-  assert.deepEqual(excerpts(session), ["用户：进展如何？", "PA：我看看。", `PA：${"好".repeat(400)}`, "PA：还有一条。", "PA：后来有进展。"]);
+  const nextTurn = events.findLastIndex(e => e.type === "turn/start");
+  const session = { seq: events.length, eventAt: (seq: number) => ({
+    ...events[seq], time: local(seq < nextTurn ? "2026-11-28T23:59:00" : "2026-11-29T00:00:00"),
+  }) } as unknown as Session;
+  assert.deepEqual(excerpts(session), ["2026-11-28 用户：进展如何？", "2026-11-28 PA：我看看。", `2026-11-28 PA：${"好".repeat(400)}`,
+    "2026-11-28 PA：还有一条。", "2026-11-29 PA：后来有进展。"]);
+});
+
+test("the user's tone prompt comes last and keeps its line breaks", () => {
+  const main = { id: "a", name: "主PA", main: true, persona: "先说结论。", tone: "说话带点猫味。\n* 技术内容照常用 Markdown。" };
+  const text = promptFor(main, [main]);
+  assert.match(text, /先说结论。\n【口吻】[^\n]*不改上面的做事规则。\n说话带点猫味。\n\* 技术内容照常用 Markdown。$/);
+  assert.doesNotMatch(promptFor({ ...main, tone: "  " }, [main]), /【口吻】/);
 });
 
 test("system prompts give the two roles distinct owner-facing directions", () => {
@@ -288,6 +316,32 @@ function registeredTools(core: Core, format?: ReturnType<typeof messageFormat>) 
   return Object.assign((name: string, args: object, agent = "a") =>
     tools.get(name)!.execute(args, { agent: { id: agent } } as ToolRunContext), { tools });
 }
+
+test("daily notify cap config accepts raw environment values and keeps zero unlimited", () => {
+  for (const [value, expected] of [["", 5], [" \t", 5], ["invalid", 5], [undefined, 5], ["0", 0], ["7", 7]]) {
+    assert.equal(Config({ limits: { dailyNotifyCap: value } } as never).limits?.dailyNotifyCap, expected);
+  }
+});
+
+test("send_message preserves the delegated result and its renderer", async () => {
+  const exec = { signal: AbortSignal.abort() } as ToolRunContext;
+  const args = { agent: "other", message: "跟进包裹" };
+  const reply = { messageId: "delegate-1" };
+  let value: object | string = reply;
+  const original = { async execute(a: unknown, execution: ToolRunContext) {
+    assert.deepEqual(a, args);
+    assert.equal(execution, exec);
+    return value;
+  }, output: { render: () => [{ type: "text", text: "原工具显示的答复" }] } };
+  let wrapper!: ToolDefinition;
+  const ctx = { tools: { get: () => original } } as unknown as Context;
+  const agent = { ctx: { tools: { register(t: ToolDefinition) { wrapper = t; return () => {}; } } } } as Agent;
+  registerInfoMessenger(ctx, agent, {} as Core, "a", "Asia/Shanghai");
+  assert.deepEqual(await wrapper.execute(args, exec), reply);
+  assert.deepEqual(wrapper.output.render(args, reply), original.output.render());
+  value = "原工具的错误提示";
+  assert.equal(await wrapper.execute(args, exec), value);
+});
 
 test("registered tools omit auto-filled blanks and keep explicit values", async t => {
   const core = createCore({

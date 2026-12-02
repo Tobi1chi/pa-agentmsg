@@ -65,6 +65,9 @@ const fields = [
   ["goal", "目标"], ["status", "状态"], ["owner", "负责人"], ["known", "已知"],
   ["next", "下一步"], ["waiting", "在等"], ["deadline", "截止"], ["closed", "结束"],
 ] as const;
+export const cardHeading = (card: Pick<Card, "id" | "commitment" | "goal">) =>
+  `${card.id} ${card.commitment ? "【用户的承诺】" : ""}${card.goal}`;
+
 export function cardText(card: Card, previous: Card | undefined, name: (id: string) => string, clock: (at: number) => string): string {
   const values = fields.filter(([k]) => !previous || previous[k] !== card[k]).map(([k, label]) => {
     const value = k === "owner" ? name(card.owner) : k === "closed" ? (card.closed ? "是" : "否")
@@ -80,5 +83,5 @@ export function messageText(m: Message, agent: string, name: (id: string) => str
   const stamp = now - m.createdAt > 600_000 ? `${clock(m.createdAt)} ` : "";
   const status = m.status && m.status !== "done" ? ` ${m.status}` : "";
   const extra = Object.entries(m.fields ?? {}).map(([key, value]) => `（${key}：${value}）`).join("");
-  return `${stamp}${m.id} ${name(m.from)}→${m.to === agent ? "你" : m.to ? name(m.to) : "大家"} [${m.type.replace(/^custom:/, "")}${status}${due}] ${m.body}${extra}${m.type !== "raise" && m.refs.length ? ` (refs: ${m.refs.join(", ")})` : ""}`;
+  return `${stamp}${m.id} ${name(m.from)}→${m.to === agent ? "你" : m.to ? name(m.to) : "大家"} [${m.eventKind ?? m.type.replace(/^custom:/, "")}${status}${due}] ${m.body}${extra}${m.type !== "raise" && m.refs.length ? ` (refs: ${m.refs.join(", ")})` : ""}`;
 }

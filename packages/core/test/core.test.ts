@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import {
-  AgentmsgError, createCore, type CoreOptions, type ExternalEvent, type SendArgs,
+  AgentmsgError, createCore, morningTopicPrefix, type CoreOptions, type ExternalEvent, type SendArgs,
   type UserDelivery, type UserMessage, type WakeMode,
 } from "../src/index.ts";
 
@@ -26,6 +26,8 @@ const owner = (m: Partial<UserMessage> = {}): UserMessage => ({
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
 const dropV4 = `DROP INDEX request_parent; DROP TABLE raises;
   ALTER TABLE requests DROP COLUMN parent; ALTER TABLE inbox DROP COLUMN caught;`;
+const dropV6 = `DROP TABLE surfacing_replies; DROP TABLE surfacings; DROP TABLE commitment_reactions;
+  DROP TABLE weekly_reaction_reports; DROP TABLE attention_actions;`;
 function setup(t: TestContext, options: Partial<CoreOptions> = {}) {
   let now = baseTime;
   const wakes: [string, WakeMode][] = [];
@@ -547,6 +549,14 @@ test("watch patterns use kind, source and source:kind; timers fire once and can 
   await advance(60_000);
   assert.equal(take("c", 4), null);
   assert.equal(core.watch("c", {}).watches?.length, 1);
+});
+
+test("a nightly memory run stays out of main's inbox, other unclaimed events still reach it", async t => {
+  const { core, take } = setup(t);
+  await core.publish(event({ id: "dream1", source: "pa-agentmsg", kind: "dream.done", summary: "夜里的记忆整理好了。" }));
+  assert.equal(take("a"), null);
+  await core.publish(event({ id: "note1", source: "pa-shell", kind: "note.new", summary: "请整理待看。" }));
+  assert.match(take("a", 2)!.text, /请整理待看/);
 });
 
 test("external publication is validated, filtered, bounded, deduplicated and kept in the topic", async t => {
@@ -1184,7 +1194,7 @@ test("a v1 database upgrades and can recover sends and unchanged cards from an a
   await core.close();
   {
     using db = new DatabaseSync(dbPath);
-    db.exec(`${dropV4} DROP INDEX message_sender_time; DROP INDEX topic_opener_time;
+    db.exec(`${dropV6} ${dropV4} DROP INDEX message_sender_time; DROP INDEX topic_opener_time;
       ALTER TABLE topics DROP COLUMN opener; ALTER TABLE topics DROP COLUMN opened; ALTER TABLE topics DROP COLUMN opened_goal;
       ALTER TABLE inbox DROP COLUMN first_claim; ALTER TABLE owner_inbox DROP COLUMN first_claim;
       ALTER TABLE inbox DROP COLUMN taken_step; ALTER TABLE inbox DROP COLUMN carried;
@@ -1954,7 +1964,7 @@ test("a v3 database upgrades with readable messages, preserved request states an
   await core.close();
   {
     using db = new DatabaseSync(dbPath);
-    db.exec(`${dropV4} PRAGMA user_version=3;
+    db.exec(`${dropV6} ${dropV4} PRAGMA user_version=3;
       UPDATE messages SET payload=json_remove(payload,'$.answered','$.status');`);
   }
   const upgraded = createCore(config);
@@ -1963,7 +1973,7 @@ test("a v3 database upgrades with readable messages, preserved request states an
   assert.equal(upgraded.request(old.id)?.state, "accepted");
   assert.equal(upgraded.message(upgraded.raise("b", { reason: "缺资料" }).id)?.replyTo, old.id);
   using db = new DatabaseSync(dbPath, { readOnly: true });
-  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 4);
+  assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 7);
   assert.equal(db.prepare("SELECT parent FROM requests").get()?.parent, null);
 });
 
@@ -2358,6 +2368,170 @@ test("a failed buffer raises at most five external event bodies and refs for mai
   await flush();
   assert.equal(output.length, 1);
   assert.doesNotMatch(output[0].text, /外部消息|mail:buffer/);
+});
+
+const attentionRoster = [
+  { id: "a", name: "主 PA", main: true },
+  { id: "info", name: "注意力中枢", subscribes: ["sense.*", "mail.*", "asked.*"] },
+  { id: "c", name: "行程助理", subscribes: ["dream.*"] },
+];
+
+test("default daily cap covers proactive notify while explicit requests and user timers still go through", async t => {
+  const { core, advance, take } = setup(t, { agents: attentionRoster, imGateway: () => true, limits: { mergeWindowMs: 0 } });
+  const { topic } = core.openTopic("info", { goal: "用户答应周五给老王看简历", commitment: true });
+  const args = { topic, type: "notify", to: "a", body: "先说一件事", reason: "周五截止", channel: "IM", refs: ["mail:1"] };
+  assert.throws(() => core.send("info", { ...args, reason: "" }), code("notify_reason"));
+  const first = core.send("info", args);
+  assert.deepEqual(core.message(first.id)?.fields, { reason: "周五截止", channel: "IM" });
+  assert.equal(core.message(first.id)?.topic, topic);
+  assert.deepEqual(core.message(first.id)?.refs, ["mail:1"]);
+  for (let n = 2; n <= 5; n++) core.send(n === 5 ? "c" : "info", { ...args, body: `提醒 ${n}` });
+  assert.deepEqual(core.send("info", args), { ...first, duplicate: true });
+  assert.throws(() => core.send("info", { ...args, body: "提醒 6", urgent: true }), /留到晨报/);
+  assert.throws(() => core.send("info", { ...args, to: "c", body: "@a 提醒 6" }), code("daily_notify_cap"));
+  assert.throws(() => core.send("info", { ...args, to: "user" }), code("use_im_send"));
+
+  await core.publish(event({ id: "user-requested", kind: "asked.result", asked: true, summary: "用户请 PA 盯的结果" }));
+  const asked = take("info", 1, false)!.messageIds[0];
+  assert.equal(core.message(asked)?.asked, true);
+  assert.ok(core.send("info", { ...args, reply_to: asked, body: "转交用户要的结果", reason: "" }).id);
+  const request = core.send("a", { topic, to: "info", type: "request", body: "用户请你核对" });
+  assert.ok(core.send("info", { topic, type: "reply", reply_to: request.id, body: "核对结果" }).id);
+  core.watch("a", { at: "+0m", note: "用户设的提醒" });
+  await advance(0);
+  const delivered = take("a")!.text;
+  assert.match(delivered, /用户请 PA 盯的结果/);
+  assert.match(delivered, /核对结果/);
+  assert.match(delivered, /用户设的提醒/);
+  assert.doesNotMatch(delivered, /提醒 6/);
+});
+
+test("configured quota survives restart and resets at midnight in the configured timezone", async t => {
+  const { core, config, advance } = setup(t, { dbPath: fileDb(t), timeZone: "America/Los_Angeles", limits: { dailyNotifyCap: 1 } });
+  const { topic } = core.openTopic("b", { goal: "核对周五行程" });
+  const notify = { topic, type: "notify", to: "a", body: "周五的行程改了" };
+  core.send("b", notify);
+  await core.close();
+  const restarted = createCore(config);
+  t.after(() => restarted.close());
+  const second = { ...notify, body: "周五的行程又改了" };
+  assert.throws(() => restarted.send("b", second), code("daily_notify_cap"));
+  await advance(8 * 3_600_000 - 1); // One millisecond before midnight in Los Angeles.
+  assert.throws(() => restarted.send("b", second), code("daily_notify_cap"));
+  await advance(1);
+  assert.equal(restarted.send("b", second).duplicate, false);
+});
+
+test("zero daily cap allows more than five proactive notifications", t => {
+  const { core } = setup(t, { agents: attentionRoster, limits: { dailyNotifyCap: 0 } });
+  const { topic } = core.openTopic("info", { goal: "用户答应核对材料", commitment: true });
+  for (let n = 1; n <= 8; n++) {
+    assert.equal(core.send("info", {
+      topic, type: "notify", to: "a", body: `提醒 ${n}`, reason: "约定到期", refs: [topic],
+    }).duplicate, false);
+  }
+});
+
+test("standalone mail goes to info and system account failures go straight to main at the cap", async t => {
+  const { core, take } = setup(t, { agents: attentionRoster, imGateway: () => true,
+    limits: { mergeWindowMs: 0, dailyNotifyCap: 1 } });
+  const mail = event({ id: "pa-mail:a:mail-1", trust: "external" });
+  await core.publish(mail);
+  assert.equal((await core.publish({ ...mail, id: `pa-sense:mail:${mail.id}`, kind: "sense.mail.new", source: "pa-sense:mail" })).duplicate, true);
+  assert.equal(take("a"), null);
+  const input = take("info")!;
+  assert.match(input.text, /\[mail\.new\] 外部消息/);
+  const { topic } = core.openTopic("info", { goal: "收到需要核看的来信", cause: input.messageIds[0] });
+  const notify = { topic, type: "notify", to: "a", body: "先看这封信", reason: "需要核对", reply_to: input.messageIds[0] };
+  assert.throws(() => core.send("info", notify), code("notify_refs"));
+  core.send("info", { ...notify, refs: ["mail:881"] });
+  assert.throws(() => core.send("info", { ...notify, body: "又来一封", refs: ["mail:991"] }), code("daily_notify_cap"));
+  core.settle("info", { turn: 1, outcome: "completed" });
+
+  for (const [source, kind] of [["pa-sense:mail", "sense.mail.account"], ["pa-mail", "mail.account"]]) {
+    await core.publish(event({ id: kind, source, kind, asked: true, refs: [], summary: "邮箱授权码被拒绝。" }));
+  }
+  assert.equal(take("info", 2), null);
+  const main = take("a")!;
+  assert.match(main.text, /\[sense\.mail\.account\] 邮箱授权码被拒绝/);
+  assert.match(main.text, /\[mail\.account\] 邮箱授权码被拒绝/);
+});
+
+test("an errored or interrupted info turn retries only inputs without a committed effect", async t => {
+  const { core, advance, take } = setup(t, { agents: attentionRoster, imGateway: () => true,
+    limits: { mergeWindowMs: 0, retryBackoffMs: [0] } });
+  const { topic, card } = core.openTopic("info", { goal: "用户答应核对箱单", commitment: true });
+  assert.throws(() => core.send("info", { topic, type: "notify", to: "a", body: "复查", reason: "约定到期" }), code("notify_refs"));
+  const push = (id: string) => core.publish(event({
+    id, kind: "sense.mail.new", source: "pa-sense:mail", trust: "external", refs: [`mail:${id}`],
+  }));
+  for (const id of ["notice", "open", "update", "reminder", "remaining"]) await push(id);
+  const batch = take("info")!;
+  const [notice, opening, update, reminder, remaining] = batch.messageIds;
+  core.send("info", { topic, type: "notify", to: "a", body: "看箱单", reason: "有更新", refs: ["mail:notice"], reply_to: notice });
+  core.openTopic("info", { goal: "用户答应核对图纸", commitment: true, cause: opening });
+  core.updateCard("info", { topic, version: card.version, next: "核对箱单", cause: update });
+  core.watch("info", { topic, at: "+2d", note: "两天后复查", cause: reminder });
+  core.settle("info", { turn: 1, outcome: "error", lastSuccessfulToolStep: 1 });
+  await advance(0);
+  assert.deepEqual(take("info", 2)?.messageIds, [remaining]);
+
+  core.watch("info", { topic, at: "+3d", note: "再复查", cause: remaining });
+  core.recover("info");
+  assert.equal(take("info", 3), null);
+  assert.equal(take("a")?.messageIds.filter(id => core.message(id)?.type === "notify").length, 1);
+});
+
+test("all main-visible cards include private user commitments, with review and PA timers waking only info", async t => {
+  const { core, advance, take } = setup(t, { agents: attentionRoster, imGateway: () => true,
+    limits: { mergeWindowMs: 0, topicMaxAgeMs: 100 } });
+  const rules = core.openTopic("info", { goal: "筛选规则", key: "attention-rules", known: "会议取消直接说", deadline: "+365d" });
+  const privateCard = core.openTopic("info", { goal: "答应给老王看简历", commitment: true, known: "原文 mail:123" });
+  const joint = core.openTopic("info", { goal: "月底交校友材料", commitment: true, with: ["a"] });
+  for (let i = 0; i < 12; i++) core.openTopic("a", { goal: `用户的日常事项 ${i}`, known: "资料".repeat(350), force: true, deadline: "+2d" });
+  const context = core.openCardsText("a");
+  assert.match(context, /【用户的承诺】答应给老王看简历/);
+  assert.match(context, /【用户的承诺】月底交校友材料/);
+  assert.equal(context.match(/现状卡 v/g)?.length, 14);
+  assert.doesNotMatch(context, /筛选规则/);
+  assert.equal(core.attentionRules(), "会议取消直接说");
+  assert.ok(core.card(rules.topic));
+
+  core.watch("info", { topic: joint.topic, at: "+0m", note: "复查校友材料" });
+  await advance(100);
+  assert.equal(take("a"), null);
+  assert.match(take("info")!.text, /PA 自有提醒到点：复查校友材料[\s\S]*有完成或取消的证据才结案/);
+  core.settle("info", { turn: 1, outcome: "completed" });
+  const updated = core.updateCard("info", { topic: privateCard.topic, version: 1, deadline: null });
+  assert.equal(updated.closed, false);
+  await advance(100);
+  assert.match(take("info", 2)!.text, /答应给老王看简历，承诺到复查时间了/);
+  assert.equal(take("a"), null);
+});
+
+test("sensing and dream followups enter info only and retry during the morning report after failure", async t => {
+  const { core, advance, take } = setup(t, { agents: attentionRoster, imGateway: () => true,
+    limits: { mergeWindowMs: 0, maxAttempts: 1, keepDoneMs: 0 } });
+  core.watch("a", { event: "*" });
+  await core.publish(event({ id: "sense:mail:3", source: "pa-sense:mail", kind: "sense.mail.new", trust: "external",
+    summary: "小林邮件", refs: ["mail:3"] }));
+  await core.publish(event({ id: "dream:night:followups", source: "pa-shell", kind: "dream.followups", summary: "昨晚看到一条承诺",
+    refs: ["calendar:event:e4"], data: { followups: [{ text: "周五前交材料", refs: ["calendar:event:e4"] }] } }));
+  assert.equal(take("a"), null);
+  assert.equal(take("c"), null);
+  const batch = take("info")!;
+  assert.match(batch.text, /\[sense\.mail\.new\] 外部消息[\s\S]*mail:3/);
+  assert.match(batch.text, /\[dream\.followups\][\s\S]*周五前交材料/);
+  core.settle("info", { turn: 1, outcome: "error", lastSuccessfulToolStep: 1 });
+  await advance(1);
+  assert.equal(take("info", 2), null);
+  assert.equal(take("a", 2), null);
+  const morning = core.openTopic("a", { goal: "晨报待看", key: `${morningTopicPrefix}2026-11-29`, with: ["info"] });
+  core.send("a", { topic: morning.topic, type: "request", to: "info", body: "请把待看发给我做晨报" });
+  const retried = take("info", 3)!;
+  assert.match(retried.text, /请把待看发给我做晨报/);
+  assert.deepEqual(retried.messageIds.filter(id => batch.messageIds.includes(id)), batch.messageIds);
+  assert.equal(retried.redelivered, true);
 });
 
 test("web owner input at any step prevents a topicless imSend from catching unrelated raises", t => {

@@ -8,6 +8,7 @@ interface PaSource {
   readonly token?: boolean;
   readonly batch?: boolean;
   readonly messageIds?: string[];
+  readonly weeklyReports?: string[];
   readonly replyTo?: string;
 }
 declare module "@deepseek-ai/dsh-llm" {
@@ -150,6 +151,7 @@ export function turnSettlements() {
 
 export function preStep(options: {
   core: Pick<Core, "take" | "userDiscarded">;
+  acknowledgeWeekly?: true;
   identify(agent: Agent): string | undefined;
   cancelled(agent: string, id: string): boolean;
   settled(agent: Agent): Promise<void> | undefined;
@@ -178,10 +180,12 @@ export function preStep(options: {
       });
       const hasUser = payload.messages.some(m => m.source.kind === "user");
       const batch = options.core.take(id, { turn: payload.turn, step: payload.step, token, userIds, ...(hasUser ? { hasUser } : {}),
+        ...(options.acknowledgeWeekly ? { acknowledgeWeekly: true } : {}),
         ...(attachmentPartIds.length ? { attachmentPartIds } : {}) });
       if (batch?.text) {
         messages.push(createUserMessage({ content: [{ type: "text", text: batch.text }],
           source: { kind: "pa-agentmsg", messageIds: batch.messageIds, batch: true,
+            ...(batch.weeklyReports ? { weeklyReports: batch.weeklyReports } : {}),
             ...(batch.replyTo ? { replyTo: batch.replyTo } : {}) } }));
       }
       if (payload.step === 1 && !messages.length && (token || userIds.length)) options.empty(payload.agent);

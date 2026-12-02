@@ -6,17 +6,18 @@ import type { Context } from "@deepseek-ai/cordis";
 import Schema from "@deepseek-ai/schemastery";
 import { installModelSelection, type Agent, type AgentHandle, type AgentSetup } from "@deepseek-ai/dsh-agent";
 import { SessionId } from "@deepseek-ai/dsh-session";
-import { AgentmsgError, createCore, messageFormat, type AgentCard, type Core, type ImSendArgs, type ImSendResult, type Limits, type MessageFormat } from "@pa-agentmsg/core";
+import { AgentmsgError, createCore, messageFormat, normalizeDailyNotifyCap, type AgentCard, type Core, type ImSendArgs, type ImSendResult, type Limits, type MessageFormat } from "@pa-agentmsg/core";
 import { createContextManager, history, type ContextOptions } from "./context.ts";
 import { contextSources, type ContextSource } from "./compaction.ts";
 import { answeredByImSend, delegatedTool, isOurs, ownerId, preStep, steerOwner, steerWithAttachments, stripWakeTokens, textOf, turnSettlements, unansweredToolStep, wake, type PaImGateway } from "./host.ts";
 import { defaultDataDir, watchSpool } from "./spool.ts";
-import { registerTools } from "./tools.ts";
+import { registerInfoMessenger, registerTools } from "./tools.ts";
+import { installSurfacingCapture, mountDreamSurfacing, registerRecentSurfacings } from "./reaction.ts";
 
 export const name = "pa-agentmsg";
 export const inject = ["tools", "agents", "systemPrompt", "agentDefaultModel", "sessions"];
 
-interface AgentConfig extends AgentCard { session?: string; persona?: string; provider?: string; tools?: string[] | null }
+interface AgentConfig extends AgentCard { session?: string; persona?: string; tone?: string; provider?: string; tools?: string[] | null }
 export interface Config extends MessageFormat {
   dataDir?: string;
   agents?: AgentConfig[];
@@ -47,7 +48,7 @@ export const Config: Schema<Config> = Schema.object({
   delegateTools: Schema.array(Schema.string()).default(defaultDelegateTools),
   agents: Schema.array(Schema.object({
     id: Schema.string().required(), name: Schema.string().required(), main: Schema.boolean(), session: Schema.string(),
-    can: Schema.array(Schema.string()), subscribes: Schema.array(Schema.string()), persona: Schema.string(),
+    can: Schema.array(Schema.string()), subscribes: Schema.array(Schema.string()), persona: Schema.string(), tone: Schema.string(),
     provider: Schema.string(), model: Schema.string(),
     tools: Schema.union([Schema.array(Schema.string()), Schema.const(null)]).default(null),
   })).default(defaultAgents),
@@ -56,7 +57,8 @@ export const Config: Schema<Config> = Schema.object({
     topicMaxMessages: positive(), topicMaxAgeMs: nonnegative(), noProgressMessages: positive(),
     maxAttempts: positive(), retryBackoffMs: Schema.array(nonnegative()).default([5000, 30_000, 120_000]),
     userRetryMs: Schema.array(nonnegative()).default([5000, 30_000, 120_000, 600_000]),
-    sendDedupMs: nonnegative(), cancelQuietMs: nonnegative(), keepDoneMs: nonnegative(),
+    sendDedupMs: nonnegative(), dailyNotifyCap: Schema.transform(Schema.any(), normalizeDailyNotifyCap).default(5),
+    cancelQuietMs: nonnegative(), keepDoneMs: nonnegative(),
   }),
   context: Schema.object({
     idleMinutes: nonnegative().default(30), windowStart: Schema.string().default("00:00"), windowEnd: Schema.string().default("09:00"),
@@ -65,8 +67,9 @@ export const Config: Schema<Config> = Schema.object({
   }),
 });
 
-export type PaAgentmsg = Pick<Core, "publish" | "userMessage" | "userAction" | "setUserRecipient" | "openCards" | "reminders" | "onChange"> & {
+export type PaAgentmsg = Pick<Core, "publish" | "userMessage" | "userAction" | "setUserRecipient" | "openCards" | "reminders" | "attentionRules" | "publishWeeklyStats" | "onChange"> & {
   imSend(m: ImSendArgs & { session: string }): ImSendResult | { error: string };
+  mountDreamSurfacing(scope: Context, date: string): void;
 };
 declare module "@deepseek-ai/cordis" {
   interface Context { paAgentmsg: PaAgentmsg }
@@ -97,7 +100,7 @@ export function promptFor(agent: AgentConfig, configs: AgentConfig[], prompt?: s
         : "回复用户或用户原话的补回提醒时，正文会发给用户。要带按钮才用 send，别重复。其他轮次正文用户看不到，要告诉用户就 send 给 user。"
       : "用户在这里直接和你说话时，正文用户看得到；其他时候正文没人看得到，答复用 send 发出去。",
     agent.main ? "收件箱里「已经用你的口吻告诉用户」的内容就当是你自己说过的。"
-      : gateway ? `有话要告诉用户就交给${configs.find(a => a.main)!.name}。`
+      : gateway || agent.id === "info" ? `有话要告诉用户就交给${configs.find(a => a.main)!.name}。`
         : "发给 user 的话直接用 PA 的口吻写，像主 PA 自己说的，别自称别的助理。",
     "以现状卡为准。事情有变化就更新卡。",
     "收到重发的消息，先查上次做到哪一步，再继续。",
@@ -108,13 +111,15 @@ export function promptFor(agent: AgentConfig, configs: AgentConfig[], prompt?: s
     others ? `可以找 ${others}。` : "",
     rules,
     agent.persona?.trim().replace(/\s*\n\s*/g, " "),
+    // The user's own tone prompt keeps its line breaks; it shapes wording only.
+    agent.tone?.trim() && `【口吻】下面是用户给你定的说话风格，只管怎么说，不改上面的做事规则。\n${agent.tone.trim()}`,
   ].filter(Boolean).join("\n");
 }
 
-export function imSender(core: Pick<Core, "imSend">, main: string, sessionId: string): PaAgentmsg["imSend"] {
+export function imSender(core: Pick<Core, "imSend">, main: string, sessionId: string, capture?: Parameters<Core["imSend"]>[2]): PaAgentmsg["imSend"] {
   return ({ session, ...args }) => {
     if (session !== sessionId) return { error: "只有主助理能发。" };
-    try { return core.imSend(main, args); }
+    try { return core.imSend(main, args, capture); }
     catch (error) { if (error instanceof AgentmsgError) return { error: error.message }; throw error; }
   };
 }
@@ -186,7 +191,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const ownerState = db.prepare("SELECT state FROM owner_inbox WHERE id=?");
   const ownerRecovery = db.prepare("SELECT 1 FROM owner_inbox WHERE state='recover' LIMIT 1");
   const contexts = createContextManager({
-    path: dbPath, agents: configs.map(a => a.id), core, timeZone,
+    path: dbPath, agents: configs.map(a => a.id), main, core, timeZone,
     config: { ...config.context, timeZone: config.context?.timeZone || "Asia/Shanghai" },
     getAgent: id => live(id)?.settle ? undefined : live(id)?.agent,
     compact: (agent, signal) => {
@@ -207,11 +212,15 @@ export function apply(ctx: Context, config: Config = {}): void {
     try {
       removeOurs(agent);
       const seenIds: string[] = [];
+      const seenReports: string[] = [];
       for (const event of history(agent.session)) {
         if (event.type !== "user/message") continue;
-        const id = ownerId(event.data.source);
-        if (id !== undefined) seenIds.push(id);
+        const source = event.data.source;
+        const owner = ownerId(source);
+        if (owner !== undefined) seenIds.push(owner);
+        if (id === main && source.kind === "pa-agentmsg" && source.weeklyReports) seenReports.push(...source.weeklyReports);
       }
+      if (seenReports.length) core.acknowledgeWeeklyStats(seenReports);
       state.restoring = false;
       core.recover(id, { seenIds });
     } finally {
@@ -250,7 +259,22 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
     if (abort.signal.aborted) { await handle?.dispose(); return; }
     const source: ContextSource = { openCards: () => core.openCardsText(c.id) };
-    const prompt = agent.ctx.systemPrompt.section({ name, order: 25, interpolate: false, text: () => promptFor(c, configs, config.prompt, imGateway()) });
+    const persona = agent.ctx.systemPrompt.section({ name, order: 25, interpolate: false, text: () => promptFor(c, configs, config.prompt, imGateway()) });
+    const remember = c.id === main ? agent.ctx.systemPrompt.section({
+      name: "pa-agentmsg:remembered", order: 26, interpolate: false,
+      text: () => {
+        const remembered = contexts.lastRemembered(c.id);
+        if (!remembered) return "";
+        for (const event of history(agent.session)) {
+          if (event.type !== "compaction/summary") continue;
+          return textOf(event.data.summary).includes(remembered) ? "" : remembered;
+        }
+        return remembered;
+      },
+    }) : undefined;
+    const messenger = c.id === main && configs.some(a => a.id === "info")
+      && (c.tools?.includes("send_message") ?? true) ? registerInfoMessenger(ctx, agent, core, main, timeZone) : undefined;
+    const prompt = () => { messenger?.(); remember?.(); persona(); };
     const state: Live = { agent, handle, source, prompt, detaching: false, restoring: false, stale: false, discarded: new Set() };
     byId.set(c.id, state);
     byAgent.set(agent, c.id);
@@ -310,12 +334,16 @@ export function apply(ctx: Context, config: Config = {}): void {
     },
     userAction: core.userAction,
     setUserRecipient: core.setUserRecipient,
-    imSend: imSender(core, main, sessionFor.get(main)!),
+    imSend: imSender(core, main, sessionFor.get(main)!, installSurfacingCapture(ctx, core, sessionFor.get(main)!)),
     openCards: core.openCards,
     reminders: core.reminders,
+    attentionRules: core.attentionRules,
+    publishWeeklyStats: core.publishWeeklyStats,
+    mountDreamSurfacing: (scope, date) => mountDreamSurfacing(scope, core, date),
     onChange: core.onChange,
   } satisfies PaAgentmsg);
   registerTools(ctx, core, identify, timeZone, format);
+  registerRecentSurfacings(ctx, core, identify);
   const markEmpty = (agent: Agent) => {
     const state = byId.get(identify(agent) ?? "");
     if (state) state.stale = true;
@@ -324,7 +352,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   // its existing position and filter again after earlier wrappers unwind.
   ctx.on("agent/pre-step", stripWakeTokens(markEmpty), { prepend: true });
   ctx.on("agent/pre-step", preStep({
-    core, identify,
+    core, identify, acknowledgeWeekly: true,
     settled: agent => byId.get(identify(agent) ?? "")?.settle,
     cancelled: (_agent, id) => ownerState.get(id)?.state === "cancelled",
     empty: markEmpty,
@@ -358,6 +386,13 @@ export function apply(ctx: Context, config: Config = {}): void {
     const state = id && byId.get(id);
     if (!state || state.agent.session !== session) return;
     if (event.type === "compaction/end" && !event.data.error) core.contextReset(id);
+    if (id === main && event.type === "user/message") {
+      const { source, content } = event.data;
+      if (source.kind === "user" && !ownerId(source)) {
+        core.recordSurfacingReply({ ref: `session:${session.id}:${event.data.id}`, at: event.time, text: textOf(content) });
+      }
+      if (source.kind === "pa-agentmsg" && source.weeklyReports) core.acknowledgeWeeklyStats(source.weeklyReports);
+    }
     if (event.type === "assistant/message" && id === main) {
       core.agentSaid(id, { turn: event.data.turn, text: textOf(event.data.message.content) });
     }
