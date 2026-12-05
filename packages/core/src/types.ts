@@ -54,6 +54,10 @@ export interface Core {
   openCards(): OpenCard[];
   closedCards(limit?: number): ClosedCard[];
   cardDetail(id: string): CardDetail | null;
+  /** Open cards for the nightly review, with their latest messages. Standing lists are left out. */
+  reviewCards(): ReviewCard[];
+  /** Nightly tidy in the owner's name: close with a reason, or rewrite the goal. User commitments are not closed here. */
+  tidyCard(id: string, a: { close?: string; goal?: string }): Card;
   activityCounts(range: { from: string; to: string; timeZone?: string }): Record<string, number>;
   recentActivity(options?: { from?: number; limit?: number }): ActivityItem[];
   pendingDigest(): DigestItem[];
@@ -159,6 +163,9 @@ export type OpenCard = Pick<Card, "id" | "goal" | "status" | "owner" | "next" | 
 export type ClosedCard = OpenCard & { closed: true; closedAt: string };
 export type CardMessage = Pick<Message, "id" | "from" | "body" | "createdAt" | "refs"> & { summary?: string };
 export type CardDetail = Card & { history: CardMessage[]; refs: string[] };
+export type ReviewCard = Omit<Card, "participants" | "closed" | "closedAt" | "version"> & {
+  openedAt: string; messages: number; recent: { id: string; from: string; at: string; body: string }[];
+};
 export interface ActivityItem { id: string; at: number; title: string; source: string; cardId?: string }
 export interface DigestItem { id: string; title: string; source: string; refs: string[] }
 export interface QuietHours { enabled: boolean; start: string; end: string }
