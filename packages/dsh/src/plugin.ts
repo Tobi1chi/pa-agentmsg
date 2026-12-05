@@ -13,6 +13,7 @@ import { answeredByImSend, delegatedTool, isOurs, ownerId, preStep, steerOwner, 
 import { defaultDataDir, watchSpool } from "./spool.ts";
 import { registerInfoMessenger, registerTools } from "./tools.ts";
 import { installSurfacingCapture, mountDreamSurfacing, registerRecentSurfacings } from "./reaction.ts";
+import { mountDreamCards } from "./review.ts";
 
 export const name = "pa-agentmsg";
 export const inject = ["tools", "agents", "systemPrompt", "agentDefaultModel", "sessions"];
@@ -81,6 +82,7 @@ export type PaAgentmsg = Pick<Core, "publish" | "userMessage" | "userAction" | "
   imSend(m: ImSendArgs & { session: string }): ImSendResult | { error: string };
   modelRoles(): { id: string; name: string; main?: boolean; defaultModel?: string }[];
   mountDreamSurfacing(scope: Context, date: string): void;
+  mountDreamCards(scope: Context): void;
 };
 declare module "@deepseek-ai/cordis" {
   interface Context { paAgentmsg: PaAgentmsg }
@@ -376,6 +378,7 @@ export function apply(ctx: Context, config: RuntimeConfig = {}): void {
     attentionRules: core.attentionRules,
     publishWeeklyStats: core.publishWeeklyStats,
     mountDreamSurfacing: (scope, date) => mountDreamSurfacing(scope, core, date),
+    mountDreamCards: scope => mountDreamCards(scope, core),
     onChange: core.onChange,
   } satisfies PaAgentmsg);
   let roleModels = { ...value(config.roleModels) };

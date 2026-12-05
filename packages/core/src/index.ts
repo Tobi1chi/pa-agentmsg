@@ -20,6 +20,8 @@ const defaults: Limits = {
   sendDedupMs: 600_000, dailyNotifyCap: 5, cancelQuietMs: 30_000, keepDoneMs: 30 * 86_400_000,
 };
 const attention = "info";
+/** Long-lived lists info keeps by design. */
+const standingKeys = new Set(["待看", "attention-rules"]);
 const accepted: Ack = { accepted: true, duplicate: false };
 const duplicate: Ack = { accepted: true, duplicate: true };
 const invalid: Ack = { accepted: false, duplicate: false };
@@ -650,6 +652,31 @@ export function createCore(o: CoreOptions): Core {
         });
       return { ...c, owner: name(c.owner), ...(c.closed ? { closedAt: c.closedAt ?? c.updatedAt } : {}),
         history, refs: [...new Set(history.flatMap(m => m.refs))] };
+    },
+    reviewCards() {
+      return all<TopicRow & { opened: number }>("SELECT * FROM topics WHERE json_extract(card,'$.closed')=0 ORDER BY seq")
+        .filter(row => !standingKeys.has(row.key ?? ""))
+        .map(row => {
+          const { id, goal, status, owner, known, next, waiting, deadline, updatedAt, commitment } = parse<Card>(row.card);
+          const history = all<Payload>("SELECT payload FROM messages WHERE topic=? ORDER BY seq", row.seq).map(({ payload }) => parse<Message>(payload))
+            .filter(m => !(m.type === "system" && /^(?:现状卡更新了|话题结束了)。/.test(m.body)));
+          return {
+            id, goal, status, owner: name(owner), known, next, waiting, deadline, ...(commitment ? { commitment } : {}),
+            openedAt: date(row.opened), updatedAt, messages: history.length,
+            recent: history.slice(-3).map(m => ({ id: m.id, from: name(m.from), at: date(m.createdAt), body: m.eventSummary ?? m.body })),
+          };
+        });
+    },
+    tidyCard(id, a) {
+      const { row, card: c } = requireTopic(id);
+      if (c.closed) refuse("topic_closed", `${c.id} 已经结束了。`);
+      if (standingKeys.has(row.key ?? "")) refuse("standing_card", `${c.id} 是长期清单，不在这里整理。`);
+      if (a.close !== undefined && c.commitment) refuse("commitment_owner", "用户的承诺由 info 按复查时间处理。");
+      const goal = a.goal?.trim();
+      return core.updateCard(c.owner, {
+        topic: c.id, version: c.version, ...(goal ? { goal } : {}),
+        ...(a.close !== undefined ? { status: `夜间整理结案：${a.close.trim()}`, close: true } : {}),
+      });
     },
     activityCounts({ from, to, timeZone }) {
       const formatDay = timeZone ? new Intl.DateTimeFormat("sv-SE", { timeZone, dateStyle: "short" }) : localDay;
